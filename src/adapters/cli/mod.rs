@@ -764,7 +764,8 @@ fn run(cli: Cli) -> Outcome {
                     "pages": expanded.pages,
                     "expanded": output::expanded_json(&expanded.expanded),
                     "warnings": output::warnings_json(&expanded.warnings),
-                }))?;
+                }))
+                .map_err(|failure| failure.after(&expanded.warnings))?;
             } else {
                 eprint!("{}", output::diagnostics(&[], &expanded.warnings, false));
             }
@@ -782,7 +783,8 @@ fn run(cli: Cli) -> Outcome {
                     "cells": validation.cells,
                     "refs": validation.refs,
                     "warnings": output::warnings_json(&validation.warnings),
-                }))?;
+                }))
+                .map_err(|failure| failure.after(&validation.warnings))?;
             } else {
                 eprint!("{}", output::diagnostics(&[], &validation.warnings, false));
             }
@@ -844,24 +846,17 @@ fn run(cli: Cli) -> Outcome {
             } else {
                 write_file(&output, &written.png)
             };
-            saved.map_err(|failure| {
-                // Nothing was written, so METADATA_ONLY no longer applies.
-                let found: Vec<_> = written
-                    .warnings
-                    .iter()
-                    .filter(|d| d.code != Code::MetadataOnly)
-                    .cloned()
-                    .collect();
-                failure.after(&found)
-            })?;
+            // Nothing was written, so METADATA_ONLY does not apply.
+            saved.map_err(|failure| failure.after(&written.expansion_warnings))?;
             if json {
                 print_json(&output::written_json(
                     &written,
                     &output.display().to_string(),
                     (!metadata_only).then_some(kind.as_str()),
-                ))?;
+                ))
+                .map_err(|failure| failure.after(&written.warnings()))?;
             } else {
-                eprint!("{}", output::diagnostics(&[], &written.warnings, false));
+                eprint!("{}", output::diagnostics(&[], &written.warnings(), false));
             }
             Ok(())
         }

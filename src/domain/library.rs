@@ -504,10 +504,11 @@ pub(crate) fn label<'a>(cell: Node<'a, '_>) -> &'a str {
     .unwrap_or("")
 }
 
-/// The text a label shows, with its spacing collapsed and invisible
-/// characters (zero-width spaces, soft hyphens and the like) left out; empty
-/// when it shows none. An HTML label (`html=1`) loses its tags and has its
-/// character references decoded; any other label is shown as written.
+/// The text a label shows, with its spacing collapsed; empty when it shows
+/// nothing but spaces and invisible characters (zero-width spaces, soft
+/// hyphens and the like), which otherwise stay, as they join emoji. An HTML
+/// label (`html=1`) loses its tags and has its character references decoded;
+/// any other label is shown as written.
 pub(crate) fn label_text(label: &str, html: bool) -> String {
     /// Characters that take no room: soft hyphen, zero-width and direction
     /// marks, word joiner, invisible operators and the byte order mark.
@@ -519,10 +520,12 @@ pub(crate) fn label_text(label: &str, html: bool) -> String {
     } else {
         label.to_owned()
     };
-    text.replace(invisible, "")
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if text.chars().all(|c| c == ' ' || invisible(c)) {
+        String::new()
+    } else {
+        text
+    }
 }
 
 /// HTML without its tags and comments; each leaves a space. A `>` inside a
@@ -570,51 +573,57 @@ fn tag_end(tag: &str) -> Option<usize> {
 }
 
 /// Decodes numeric character references, the named ones draw.io writes
-/// (`&lt;`, `&gt;`, `&amp;`, `&quot;`, `&apos;`) and the named spaces and
-/// invisible characters (`&nbsp;`, `&emsp;`, `&ZeroWidthSpace;`…); other
-/// named references stay as written, which still shows text.
+/// (`&lt;`, `&gt;`, `&amp;`, `&quot;`, `&apos;`) and every HTML named
+/// reference to spaces and invisible characters (`&nbsp;`, `&emsp;`,
+/// `&ZeroWidthSpace;`, `&InvisibleTimes;`…); other named references stay as
+/// written, which still shows text.
 fn decode_references(text: &str) -> String {
     /// The longest name between `&` and `;` decoded (`NegativeVeryThinSpace`).
     const LONGEST: usize = 21;
-    let decode = |name: &str| -> Option<char> {
-        Some(match name {
-            "lt" => '<',
-            "gt" => '>',
-            "amp" => '&',
-            "quot" => '"',
-            "apos" => '\'',
-            "Tab" => '\t',
-            "NewLine" => '\n',
-            "nbsp" | "NonBreakingSpace" => '\u{a0}',
-            "shy" => '\u{ad}',
-            "ensp" => '\u{2002}',
-            "emsp" => '\u{2003}',
-            "emsp13" => '\u{2004}',
-            "emsp14" => '\u{2005}',
-            "numsp" => '\u{2007}',
-            "puncsp" => '\u{2008}',
-            "thinsp" | "ThinSpace" => '\u{2009}',
-            "hairsp" | "VeryThinSpace" => '\u{200a}',
+    let decode = |name: &str| -> Option<String> {
+        let text = match name {
+            "lt" => "<",
+            "gt" => ">",
+            "amp" => "&",
+            "quot" => "\"",
+            "apos" => "'",
+            "Tab" => "\t",
+            "NewLine" => "\n",
+            "nbsp" | "NonBreakingSpace" => "\u{a0}",
+            "shy" => "\u{ad}",
+            "ensp" => "\u{2002}",
+            "emsp" => "\u{2003}",
+            "emsp13" => "\u{2004}",
+            "emsp14" => "\u{2005}",
+            "numsp" => "\u{2007}",
+            "puncsp" => "\u{2008}",
+            "thinsp" | "ThinSpace" => "\u{2009}",
+            "hairsp" | "VeryThinSpace" => "\u{200a}",
             "ZeroWidthSpace"
             | "NegativeVeryThinSpace"
             | "NegativeThinSpace"
             | "NegativeMediumSpace"
-            | "NegativeThickSpace" => '\u{200b}',
-            "zwnj" => '\u{200c}',
-            "zwj" => '\u{200d}',
-            "lrm" => '\u{200e}',
-            "rlm" => '\u{200f}',
-            "MediumSpace" => '\u{205f}',
-            "NoBreak" => '\u{2060}',
+            | "NegativeThickSpace" => "\u{200b}",
+            "zwnj" => "\u{200c}",
+            "zwj" => "\u{200d}",
+            "lrm" => "\u{200e}",
+            "rlm" => "\u{200f}",
+            "MediumSpace" => "\u{205f}",
+            "ThickSpace" => "\u{205f}\u{200a}",
+            "NoBreak" => "\u{2060}",
+            "ApplyFunction" | "af" => "\u{2061}",
+            "InvisibleTimes" | "it" => "\u{2062}",
+            "InvisibleComma" | "ic" => "\u{2063}",
             _ => {
                 let number = name.strip_prefix('#')?;
                 let code = match number.strip_prefix(['x', 'X']) {
                     Some(hex) => u32::from_str_radix(hex, 16).ok()?,
                     None => number.parse().ok()?,
                 };
-                char::from_u32(code)?
+                return char::from_u32(code).map(String::from);
             }
-        })
+        };
+        Some(text.to_owned())
     };
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
@@ -629,8 +638,8 @@ fn decode_references(text: &str) -> String {
             .position(|b| b == b';')
             .and_then(|end| Some((decode(&rest[..end])?, end)));
         match found {
-            Some((c, end)) => {
-                out.push(c);
+            Some((decoded, end)) => {
+                out.push_str(&decoded);
                 rest = &rest[end + 1..];
             }
             None => out.push('&'),
@@ -813,8 +822,13 @@ mod tests {
         assert_eq!(html(""), "");
         // Named spaces and invisible characters show nothing.
         assert_eq!(
-            html("&emsp;&ensp;&thinsp;&ZeroWidthSpace;&zwj;&shy;&#8203;"),
+            html("&emsp;&ensp;&thinsp;&ZeroWidthSpace;&zwj;&shy;&#8203;&ThickSpace;&af;&it;&ic;"),
             ""
+        );
+        // Joiners stay in text: an emoji sequence is one picture.
+        assert_eq!(
+            html("&#x1F469;&zwj;&#x1F4BB;"),
+            "\u{1F469}\u{200d}\u{1F4BB}"
         );
         // A quoted `>` does not end a tag; comments and unclosed tags vanish.
         assert_eq!(html(r#"<span title="a>b"></span>"#), "");

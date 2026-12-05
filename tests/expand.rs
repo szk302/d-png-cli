@@ -298,6 +298,23 @@ fn a_label_beside_a_group_heading_on_a_child_is_a_warning() {
     ] {
         assert!(warnings(cells).is_empty(), "{cells}");
     }
+    // A placeholder the page does not draw: in a collapsed or invisible
+    // container, at any depth, or on an invisible layer.
+    let in_box = |boxes: &str| {
+        warnings(&format!(
+            r#"{boxes}<mxCell id="v" value="My VPC" parent="box" dpng-ref="lib/frame"/>"#
+        ))
+        .len()
+    };
+    assert_eq!(in_box(r#"<mxCell id="box" vertex="1" parent="1"/>"#), 1);
+    for boxes in [
+        r#"<mxCell id="box" vertex="1" collapsed="1" parent="1"/>"#,
+        r#"<mxCell id="box" vertex="1" visible="0" parent="1"/>"#,
+        r#"<mxCell id="out" vertex="1" collapsed="1" parent="1"/><mxCell id="box" vertex="1" parent="out"/>"#,
+        r#"<mxCell id="box" visible="0" parent="0"/>"#,
+    ] {
+        assert_eq!(in_box(boxes), 0, "{boxes}");
+    }
     // validate reports it as well.
     let validation = diagram::validate(
         page(r#"<mxCell id="v" value="My VPC" parent="1" dpng-ref="lib/frame"/>"#).as_bytes(),
@@ -339,8 +356,11 @@ fn a_label_beside_a_group_heading_on_a_child_is_a_warning() {
         &libraries,
     )
     .unwrap();
-    assert_eq!(written.warnings.len(), Diagnostics::LIMIT);
-    assert_eq!(written.warnings.last().unwrap().code, Code::MetadataOnly);
+    let all = written.warnings();
+    assert_eq!(all.len(), Diagnostics::LIMIT);
+    assert_eq!(all.last().unwrap().code, Code::MetadataOnly);
+    // Saving can still fail: the expansion's warnings are kept whole for it.
+    assert_eq!(written.expansion_warnings.len(), Diagnostics::LIMIT);
 }
 
 #[test]
@@ -469,6 +489,38 @@ fn commands_print_expansion_warnings_with_or_without_errors() {
             .map(|w| w["code"].as_str().unwrap())
             .collect();
         assert_eq!(codes, ["REF_GROUP_LABEL"], "{args:?}");
+    }
+    // With an error writing the JSON result, beside it.
+    #[cfg(target_os = "linux")]
+    for args in [
+        vec!["validate", "--json"],
+        vec!["expand", "--json", "-o", out.to_str().unwrap()],
+    ] {
+        use std::io::Write;
+        let mut child = support::std_cli()
+            .current_dir(dir.path())
+            .args(&args)
+            .stdin(std::process::Stdio::piped())
+            .stdout(
+                std::fs::File::options()
+                    .write(true)
+                    .open("/dev/full")
+                    .unwrap(),
+            )
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(xml.as_bytes())
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{args:?}");
+        let result = json(&String::from_utf8(output.stderr).unwrap());
+        assert_eq!(result["errors"][0]["code"], "OUTPUT_WRITE", "{args:?}");
+        assert_eq!(result["warnings"][0]["code"], "REF_GROUP_LABEL", "{args:?}");
     }
 }
 

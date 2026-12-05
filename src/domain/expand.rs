@@ -212,6 +212,10 @@ pub fn expand(xml: &str, resolved: &Resolved) -> Result<Expansion, Failed> {
     let mut warnings = Diagnostics::default();
     for page in pages(&doc) {
         let cells = cells(page.model);
+        let by_id: HashMap<&str, Node<'_, '_>> = cells
+            .iter()
+            .filter_map(|c| Some((c.attribute("id")?, *c)))
+            .collect();
         let mut used: HashSet<String> = cells
             .iter()
             .filter_map(|c| c.attribute("id"))
@@ -264,8 +268,12 @@ pub fn expand(xml: &str, resolved: &Resolved) -> Result<Expansion, Failed> {
             {
                 Ok(placed) => {
                     replacements.push((cell.range(), placed.xml));
-                    for d in placed.warnings {
-                        warnings.push(d.at(at.clone()).reference(text));
+                    // The warnings are about what the placeholder shows: none
+                    // when the page does not draw it.
+                    if !hidden_on_page(*cell, &by_id) {
+                        for d in placed.warnings {
+                            warnings.push(d.at(at.clone()).reference(text));
+                        }
                     }
                     expanded.push(ExpandedRef {
                         location: at,
@@ -713,7 +721,7 @@ impl Placeholder {
                     None if text.is_empty() => return None,
                     None => text,
                 };
-                Some(format!("{} {text:?}", ids[&cells.id(*c)]))
+                Some(format!("{} {}", ids[&cells.id(*c)], quote(&text)))
             })
             .collect();
         if texts.is_empty() {
@@ -855,6 +863,48 @@ impl Placeholder {
             }
         }
     }
+}
+
+/// Text in double quotes for a message: `"` and `\` escaped, control
+/// characters as `\u{…}`, and the rest as is, joiners included, so that an
+/// emoji sequence reads as drawn.
+fn quote(text: &str) -> String {
+    let mut quoted = String::from('"');
+    for c in text.chars() {
+        match c {
+            '"' | '\\' => {
+                quoted.push('\\');
+                quoted.push(c);
+            }
+            c if c.is_control() => quoted.extend(c.escape_unicode()),
+            c => quoted.push(c),
+        }
+    }
+    quoted.push('"');
+    quoted
+}
+
+/// Whether draw.io leaves a page cell undrawn because an ancestor, a layer
+/// included, is invisible or collapsed.
+fn hidden_on_page(cell: Node<'_, '_>, by_id: &HashMap<&str, Node<'_, '_>>) -> bool {
+    let mut current = cell;
+    // A parent cycle is reported by the check after expansion; stop anyway.
+    for _ in 0..=by_id.len() {
+        let Some(parent) = inner(current)
+            .attribute("parent")
+            .and_then(|p| by_id.get(p))
+        else {
+            return false;
+        };
+        let attributes = inner(*parent);
+        if attributes.attribute("visible") == Some("0")
+            || attributes.attribute("collapsed") == Some("1")
+        {
+            return true;
+        }
+        current = *parent;
+    }
+    false
 }
 
 /// The text a label shows on a visible cell with this style: none when
@@ -1024,6 +1074,17 @@ mod tests {
             ),
             "group;fillColor=blue;"
         );
+    }
+
+    #[test]
+    fn messages_quote_text_as_drawn() {
+        assert_eq!(quote("VPC"), r#""VPC""#);
+        assert_eq!(quote(r#"say "hi" \ bye"#), r#""say \"hi\" \\ bye""#);
+        assert_eq!(
+            quote("\u{1F469}\u{200d}\u{1F4BB}"),
+            "\"\u{1F469}\u{200d}\u{1F4BB}\""
+        );
+        assert_eq!(quote("a\u{7}"), r#""a\u{7}""#);
     }
 
     #[test]

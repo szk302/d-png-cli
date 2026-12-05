@@ -124,7 +124,7 @@ pub fn written_json(written: &Written, output: &str, renderer: Option<&str>) -> 
         "page": written.page,
         "pages": written.pages,
         "expanded": expanded_json(&written.expanded),
-        "warnings": warnings_json(&written.warnings),
+        "warnings": warnings_json(&written.warnings()),
     })
 }
 

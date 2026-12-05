@@ -103,7 +103,27 @@ pub struct Written {
     pub page: usize,
     pub pages: usize,
     pub expanded: Vec<ExpandedRef>,
-    pub warnings: Vec<Diagnostic>,
+    /// The expansion's warnings (spec 4.3), also reported when saving fails.
+    pub expansion_warnings: Vec<Diagnostic>,
+    /// The pixels were kept, not rendered from the diagram (`--metadata-only`).
+    pub kept: bool,
+}
+
+impl Written {
+    /// The warnings about the written PNG: the expansion's, and
+    /// METADATA_ONLY when the pixels were kept, at most 100 in all.
+    pub fn warnings(&self) -> Vec<Diagnostic> {
+        let mut warnings = self.expansion_warnings.clone();
+        if self.kept {
+            // METADATA_ONLY is always among them.
+            warnings.truncate(Diagnostics::LIMIT - 1);
+            warnings.push(Diagnostic::new(
+                Code::MetadataOnly,
+                "the PNG pixels are not rendered from this diagram (--metadata-only)",
+            ));
+        }
+        warnings
+    }
 }
 
 /// Expands, checks, renders and embeds a diagram (spec 5). Errors after the
@@ -121,15 +141,6 @@ pub fn write(request: WriteRequest<'_>, libraries: &Libraries<'_>) -> Result<Wri
             });
         }
     };
-    let mut warnings = expanded.warnings;
-    if kept {
-        // The warnings stay within the limit, and this one is always among them.
-        warnings.truncate(Diagnostics::LIMIT - 1);
-        warnings.push(Diagnostic::new(
-            Code::MetadataOnly,
-            "the PNG pixels are not rendered from this diagram (--metadata-only)",
-        ));
-    }
     Ok(Written {
         png,
         width,
@@ -137,7 +148,8 @@ pub fn write(request: WriteRequest<'_>, libraries: &Libraries<'_>) -> Result<Wri
         page,
         pages: expanded.pages,
         expanded: expanded.expanded,
-        warnings,
+        expansion_warnings: expanded.warnings,
+        kept,
     })
 }
 
