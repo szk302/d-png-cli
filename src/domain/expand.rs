@@ -649,36 +649,65 @@ impl Placeholder {
     /// Warns when a label goes on a group's top-level cell that shows none,
     /// while the entry's text is on its child cells: the label is drawn in
     /// addition to that text, not instead of it.
-    fn group_label(
+    fn group_label<'a, 'i>(
         &self,
-        cells: &Cells<'_, '_>,
-        top: Node<'_, '_>,
+        cells: &Cells<'a, 'i>,
+        top: Node<'a, 'i>,
         ids: &HashMap<String, String>,
     ) -> Option<Diagnostic> {
         /// At most this many child cells are named.
         const SHOWN: usize = 3;
         /// Longer texts are cut to this many characters.
         const LENGTH: usize = 30;
-        // The label as the expanded cell shows it: with the merged style and
-        // the placeholder's cell attributes.
-        let entry = inner(top);
-        let style = merge_style(entry.attribute("style").unwrap_or(""), &self.style);
-        let visible = self
+        // A cell's attribute once expanded: the top-level cell takes the
+        // placeholder's cell attributes.
+        let is = |cell: Node<'a, 'i>, key: &str, value: &str| match self
             .extra
             .iter()
-            .find(|(key, _)| key == "visible")
-            .map(|(_, value)| value.as_str())
-            .or_else(|| entry.attribute("visible"));
-        if shown_text(self.label.as_deref()?, &style, visible).is_empty() || !shown(top).is_empty()
+            .find(|(k, _)| cell == top && k == key)
+        {
+            Some((_, v)) => v == value,
+            None => inner(cell).attribute(key) == Some(value),
+        };
+        // draw.io draws neither an invisible cell nor the descendants of an
+        // invisible or collapsed one.
+        let by_id: HashMap<String, Node<'a, 'i>> =
+            cells.content.iter().map(|c| (cells.id(*c), *c)).collect();
+        let hidden = |cell: Node<'a, 'i>| {
+            let mut current = cell;
+            // A parent cycle is an error of the entry; stop walking anyway.
+            for _ in 0..=cells.content.len() {
+                if is(current, "visible", "0") {
+                    return true;
+                }
+                let Some(parent) = inner(current)
+                    .attribute("parent")
+                    .and_then(|p| by_id.get(p))
+                else {
+                    return false;
+                };
+                if is(*parent, "collapsed", "1") {
+                    return true;
+                }
+                current = *parent;
+            }
+            false
+        };
+        let style = |cell: Node<'a, 'i>| inner(cell).attribute("style").unwrap_or("");
+        // The label as the expanded cell shows it, with the merged style.
+        let merged = merge_style(style(top), &self.style);
+        if hidden(top)
+            || shown_text(self.label.as_deref()?, &merged).is_empty()
+            || !shown_text(label(top), style(top)).is_empty()
         {
             return None;
         }
         let texts: Vec<String> = cells
             .content
             .iter()
-            .filter(|c| !cells.is_top(**c))
+            .filter(|c| !cells.is_top(**c) && !hidden(**c))
             .filter_map(|c| {
-                let text = shown(*c);
+                let text = shown_text(label(*c), style(*c));
                 let text = match text.char_indices().nth(LENGTH) {
                     Some((end, _)) => format!("{}…", &text[..end]),
                     None if text.is_empty() => return None,
@@ -828,21 +857,11 @@ impl Placeholder {
     }
 }
 
-/// The text a cell of an entry shows as its label.
-fn shown(cell: Node<'_, '_>) -> String {
-    let inner = inner(cell);
-    shown_text(
-        label(cell),
-        inner.attribute("style").unwrap_or(""),
-        inner.attribute("visible"),
-    )
-}
-
-/// The text a label shows on a cell with this style and `visible` attribute:
-/// none when `noLabel=1` or `visible="0"` hides it; an HTML label (`html=1`)
-/// without its markup; any other label as written.
-fn shown_text(label: &str, style: &str, visible: Option<&str>) -> String {
-    if visible == Some("0") || library::style_value(style, "noLabel") == Some("1") {
+/// The text a label shows on a visible cell with this style: none when
+/// `noLabel=1` hides it; an HTML label (`html=1`) without its markup; any
+/// other label as written.
+fn shown_text(label: &str, style: &str) -> String {
+    if library::style_value(style, "noLabel") == Some("1") {
         return String::new();
     }
     label_text(label, library::style_value(style, "html") == Some("1"))

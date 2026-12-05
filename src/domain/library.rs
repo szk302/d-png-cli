@@ -504,49 +504,78 @@ pub(crate) fn label<'a>(cell: Node<'a, '_>) -> &'a str {
     .unwrap_or("")
 }
 
-/// The text a label shows, with its spacing collapsed; empty when it shows
-/// none. An HTML label (`html=1`) loses its tags and has its character
-/// references decoded; any other label is shown as written.
+/// The text a label shows, with its spacing collapsed and invisible
+/// characters (zero-width spaces, soft hyphens and the like) left out; empty
+/// when it shows none. An HTML label (`html=1`) loses its tags and has its
+/// character references decoded; any other label is shown as written.
 pub(crate) fn label_text(label: &str, html: bool) -> String {
+    /// Characters that take no room: soft hyphen, zero-width and direction
+    /// marks, word joiner, invisible operators and the byte order mark.
+    fn invisible(c: char) -> bool {
+        matches!(c, '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2064}' | '\u{feff}')
+    }
     let text = if html {
         decode_references(&strip_tags(label))
     } else {
         label.to_owned()
     };
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
+    text.replace(invisible, "")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
-/// HTML without its tags; each tag leaves a space.
+/// HTML without its tags and comments; each leaves a space. A `>` inside a
+/// quoted attribute value does not end a tag, and an unclosed tag or comment
+/// runs to the end.
 fn strip_tags(html: &str) -> String {
     let mut text = String::new();
-    let mut in_tag = false;
-    let mut chars = html.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            // As in HTML, `a < b` is text: a tag starts with a name, `/` or `!`.
-            '<' if !in_tag
-                && chars
-                    .peek()
-                    .is_some_and(|n| n.is_ascii_alphabetic() || matches!(n, '/' | '!')) =>
-            {
-                in_tag = true;
-            }
-            '>' if in_tag => {
-                in_tag = false;
-                text.push(' ');
-            }
-            _ if !in_tag => text.push(c),
-            _ => {}
+    let mut rest = html;
+    while let Some(start) = rest.find('<') {
+        let after = &rest[start + 1..];
+        // As in HTML, `a < b` is text: a tag starts with a name, `/` or `!`.
+        if !after
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || matches!(c, '/' | '!'))
+        {
+            text.push_str(&rest[..=start]);
+            rest = after;
+            continue;
         }
+        text.push_str(&rest[..start]);
+        text.push(' ');
+        let end = match after.strip_prefix("!--") {
+            Some(comment) => comment.find("-->").map(|i| 3 + i + 3),
+            None => tag_end(after).map(|i| i + 1),
+        };
+        rest = end.map_or("", |end| &after[end..]);
     }
+    text.push_str(rest);
     text
 }
 
-/// Decodes numeric character references and the named ones draw.io writes
-/// (`&lt;`, `&gt;`, `&amp;`, `&quot;`, `&apos;`, `&nbsp;`); others stay.
+/// Where the `>` that ends a tag is, outside quoted attribute values.
+fn tag_end(tag: &str) -> Option<usize> {
+    let mut quote = None;
+    for (index, c) in tag.char_indices() {
+        match (quote, c) {
+            (None, '>') => return Some(index),
+            (None, '"' | '\'') => quote = Some(c),
+            (Some(q), _) if q == c => quote = None,
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Decodes numeric character references, the named ones draw.io writes
+/// (`&lt;`, `&gt;`, `&amp;`, `&quot;`, `&apos;`) and the named spaces and
+/// invisible characters (`&nbsp;`, `&emsp;`, `&ZeroWidthSpace;`…); other
+/// named references stay as written, which still shows text.
 fn decode_references(text: &str) -> String {
-    /// Longest reference decoded, between `&` and `;` (`#x10FFFF`).
-    const LONGEST: usize = 8;
+    /// The longest name between `&` and `;` decoded (`NegativeVeryThinSpace`).
+    const LONGEST: usize = 21;
     let decode = |name: &str| -> Option<char> {
         Some(match name {
             "lt" => '<',
@@ -554,7 +583,29 @@ fn decode_references(text: &str) -> String {
             "amp" => '&',
             "quot" => '"',
             "apos" => '\'',
-            "nbsp" => '\u{a0}',
+            "Tab" => '\t',
+            "NewLine" => '\n',
+            "nbsp" | "NonBreakingSpace" => '\u{a0}',
+            "shy" => '\u{ad}',
+            "ensp" => '\u{2002}',
+            "emsp" => '\u{2003}',
+            "emsp13" => '\u{2004}',
+            "emsp14" => '\u{2005}',
+            "numsp" => '\u{2007}',
+            "puncsp" => '\u{2008}',
+            "thinsp" | "ThinSpace" => '\u{2009}',
+            "hairsp" | "VeryThinSpace" => '\u{200a}',
+            "ZeroWidthSpace"
+            | "NegativeVeryThinSpace"
+            | "NegativeThinSpace"
+            | "NegativeMediumSpace"
+            | "NegativeThickSpace" => '\u{200b}',
+            "zwnj" => '\u{200c}',
+            "zwj" => '\u{200d}',
+            "lrm" => '\u{200e}',
+            "rlm" => '\u{200f}',
+            "MediumSpace" => '\u{205f}',
+            "NoBreak" => '\u{2060}',
             _ => {
                 let number = name.strip_prefix('#')?;
                 let code = match number.strip_prefix(['x', 'X']) {
@@ -565,14 +616,17 @@ fn decode_references(text: &str) -> String {
             }
         })
     };
-    let mut out = String::new();
+    let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(start) = rest.find('&') {
         out.push_str(&rest[..start]);
         rest = &rest[start + 1..];
+        // Only a reference's own length is searched for its `;`, so a long
+        // label with many `&` is read once.
         let found = rest
-            .find(';')
-            .filter(|end| *end <= LONGEST)
+            .bytes()
+            .take(LONGEST + 1)
+            .position(|b| b == b';')
             .and_then(|end| Some((decode(&rest[..end])?, end)));
         match found {
             Some((c, end)) => {
@@ -757,6 +811,20 @@ mod tests {
         assert_eq!(html("&lt;b&gt; &amp;amp; &#x41;&#66;"), "<b> &amp; AB");
         assert_eq!(html("R&D &copy; &#xZZ; &;"), "R&D &copy; &#xZZ; &;");
         assert_eq!(html(""), "");
+        // Named spaces and invisible characters show nothing.
+        assert_eq!(
+            html("&emsp;&ensp;&thinsp;&ZeroWidthSpace;&zwj;&shy;&#8203;"),
+            ""
+        );
+        // A quoted `>` does not end a tag; comments and unclosed tags vanish.
+        assert_eq!(html(r#"<span title="a>b"></span>"#), "");
+        assert_eq!(html("<span title='a>b'>x</span>"), "x");
+        assert_eq!(html("<!-- a > b -->x"), "x");
+        assert_eq!(html("x<b"), "x");
+        assert_eq!(html("x<!-- a"), "x");
+        // A long label full of `&` is read in one pass.
+        let long = "&".repeat(100_000);
+        assert_eq!(html(&long), long);
     }
 
     #[test]
@@ -765,5 +833,6 @@ mod tests {
         assert_eq!(label_text("&lt;b&gt;", false), "&lt;b&gt;");
         assert_eq!(label_text(" a\n b ", false), "a b");
         assert_eq!(label_text(" \u{a0}", false), "");
+        assert_eq!(label_text("\u{200b}\u{feff}", false), "");
     }
 }

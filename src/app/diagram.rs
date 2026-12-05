@@ -123,6 +123,8 @@ pub fn write(request: WriteRequest<'_>, libraries: &Libraries<'_>) -> Result<Wri
     };
     let mut warnings = expanded.warnings;
     if kept {
+        // The warnings stay within the limit, and this one is always among them.
+        warnings.truncate(Diagnostics::LIMIT - 1);
         warnings.push(Diagnostic::new(
             Code::MetadataOnly,
             "the PNG pixels are not rendered from this diagram (--metadata-only)",

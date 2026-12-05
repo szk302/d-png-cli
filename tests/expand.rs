@@ -2,7 +2,10 @@
 mod support;
 
 use d_png_cli::{
-    app::{diagram, libraries::Libraries},
+    app::{
+        diagram::{self, Pixels, WriteRequest},
+        libraries::Libraries,
+    },
     domain::{
         diagnostic::{Code, Diagnostics},
         library::{self, Origin},
@@ -20,9 +23,9 @@ const GROUP: &str = r#"<mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent
 const CARD: &str = r#"<mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/><mxCell id="g" value="Group" style="group" vertex="1" connectable="0" parent="1"><mxGeometry width="100" height="40" as="geometry"/></mxCell><mxCell id="a" value="Child A" vertex="1" parent="g"><mxGeometry width="40" height="40" as="geometry"/></mxCell><object id="b" label="Child B"><mxCell vertex="1" parent="g"><mxGeometry x="50" width="40" height="40" as="geometry"/></mxCell></object><mxCell id="c" vertex="1" parent="g"><mxGeometry x="90" width="10" height="10" as="geometry"/></mxCell></root></mxGraphModel>"#;
 
 // A group whose top cell has no label: the heading is on a child, as in draw.io's
-// IBM Cloud and GCP groups. The heading is HTML, a child hides its text, and
-// the last child is wrapped.
-const FRAME: &str = r#"<mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/><mxCell id="f" value="" style="container=1;html=1;" vertex="1" parent="1"><mxGeometry width="200" height="100" as="geometry"/></mxCell><mxCell id="h" value="&lt;b&gt;VPC &amp;amp; Co&lt;/b&gt;" style="text;html=1;" vertex="1" parent="f"><mxGeometry width="60" height="20" as="geometry"/></mxCell><mxCell id="i" value="Hidden" style="shape=image;noLabel=1;" vertex="1" parent="h"><mxGeometry width="10" height="10" as="geometry"/></mxCell><object id="z" label="Zone"><mxCell vertex="1" parent="f"><mxGeometry y="40" width="60" height="20" as="geometry"/></mxCell></object></root></mxGraphModel>"#;
+// IBM Cloud and GCP groups. The heading is HTML, a child hides its text, a
+// child is wrapped, and an invisible child hides the text of its own child.
+const FRAME: &str = r#"<mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/><mxCell id="f" value="" style="container=1;html=1;" vertex="1" parent="1"><mxGeometry width="200" height="100" as="geometry"/></mxCell><mxCell id="h" value="&lt;b&gt;VPC &amp;amp; Co&lt;/b&gt;" style="text;html=1;" vertex="1" parent="f"><mxGeometry width="60" height="20" as="geometry"/></mxCell><mxCell id="i" value="Hidden" style="shape=image;noLabel=1;" vertex="1" parent="h"><mxGeometry width="10" height="10" as="geometry"/></mxCell><object id="z" label="Zone"><mxCell vertex="1" parent="f"><mxGeometry y="40" width="60" height="20" as="geometry"/></mxCell></object><mxCell id="k" vertex="1" visible="0" parent="f"><mxGeometry y="60" width="60" height="20" as="geometry"/></mxCell><mxCell id="m" value="Under hidden" vertex="1" parent="k"><mxGeometry width="60" height="20" as="geometry"/></mxCell></root></mxGraphModel>"#;
 
 const PORTS: &str = r#"<mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/><mxCell id="v" vertex="1" parent="1"><mxGeometry width="100" height="40" as="geometry"/></mxCell><mxCell id="p" style="port" vertex="1" parent="v"><mxGeometry x="1" y="0.5" width="4" height="4" relative="1" as="geometry"/></mxCell><mxCell id="w" vertex="1" parent="1"><mxGeometry x="200" width="100" height="40" as="geometry"/></mxCell><mxCell id="q" style="port" vertex="1" parent="w"><mxGeometry y="0.5" width="4" height="4" relative="1" as="geometry"/></mxCell><mxCell id="e" style="sourcePort=p;targetPort=q;endArrow=none;entryX=0;" edge="1" parent="1" source="v" target="w"><mxGeometry relative="1" as="geometry"/></mxCell></root></mxGraphModel>"#;
 
@@ -280,12 +283,15 @@ fn a_label_beside_a_group_heading_on_a_child_is_a_warning() {
         .len(),
         1
     );
-    // No label, a label that shows no text, a hidden label, or a group whose
-    // top cell has a label.
+    // No label, a label that shows no text, a hidden label, a collapsed group
+    // that hides its children, or a group whose top cell has a label.
     for cells in [
         r#"<mxCell id="v" parent="1" dpng-ref="lib/frame"/>"#,
         r#"<mxCell id="v" value="&lt;br&gt;" parent="1" dpng-ref="lib/frame"/>"#,
         r#"<mxCell id="v" value="&amp;#160;" parent="1" dpng-ref="lib/frame"/>"#,
+        r#"<mxCell id="v" value="&amp;emsp;" parent="1" dpng-ref="lib/frame"/>"#,
+        r#"<mxCell id="v" value="&lt;span title=&quot;a&gt;b&quot;&gt;&lt;/span&gt;" parent="1" dpng-ref="lib/frame"/>"#,
+        r#"<mxCell id="v" value="My VPC" collapsed="1" parent="1" dpng-ref="lib/frame"/>"#,
         r#"<mxCell id="v" value="My VPC" style="noLabel=1;" parent="1" dpng-ref="lib/frame"/>"#,
         r#"<mxCell id="v" value="My VPC" visible="0" parent="1" dpng-ref="lib/frame"/>"#,
         r#"<mxCell id="v" value="New Group" parent="1" dpng-ref="lib/card"/>"#,
@@ -322,6 +328,19 @@ fn a_label_beside_a_group_heading_on_a_child_is_a_warning() {
         .map(|i| format!(r#"<mxCell id="v{i}" value="My VPC" parent="1" dpng-ref="lib/frame"/>"#))
         .collect();
     assert_eq!(warnings(&many).len(), Diagnostics::LIMIT);
+    // METADATA_ONLY keeps its place within the limit.
+    let written = diagram::write(
+        WriteRequest {
+            input: page(&many).as_bytes(),
+            page: 1,
+            fonts: None,
+            pixels: Pixels::Keep(None),
+        },
+        &libraries,
+    )
+    .unwrap();
+    assert_eq!(written.warnings.len(), Diagnostics::LIMIT);
+    assert_eq!(written.warnings.last().unwrap().code, Code::MetadataOnly);
 }
 
 #[test]
@@ -418,6 +437,38 @@ fn commands_print_expansion_warnings_with_or_without_errors() {
         let result = json(&failed(&args));
         assert_eq!(result["errors"][0]["code"], "ID_DANGLING", "{args:?}");
         assert_eq!(result["warnings"][0]["code"], "REF_GROUP_LABEL", "{args:?}");
+    }
+    // With an error saving the output, beside it: nothing was written, so
+    // without METADATA_ONLY.
+    let missing = dir.path().join("missing");
+    let (xml_out, png_out) = (missing.join("out.xml"), missing.join("out.drawio.png"));
+    for args in [
+        vec!["expand", "--json", "-o", xml_out.to_str().unwrap()],
+        vec![
+            "write",
+            "--json",
+            "--metadata-only",
+            "-o",
+            png_out.to_str().unwrap(),
+        ],
+    ] {
+        let output = cli()
+            .current_dir(dir.path())
+            .args(&args)
+            .write_stdin(xml.clone())
+            .assert()
+            .code(1)
+            .get_output()
+            .clone();
+        let result = json(&String::from_utf8(output.stderr).unwrap());
+        assert_eq!(result["errors"][0]["code"], "OUTPUT_WRITE", "{args:?}");
+        let codes: Vec<_> = result["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|w| w["code"].as_str().unwrap())
+            .collect();
+        assert_eq!(codes, ["REF_GROUP_LABEL"], "{args:?}");
     }
 }
 

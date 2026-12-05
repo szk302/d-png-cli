@@ -353,6 +353,16 @@ struct Failure {
     warnings: Vec<Diagnostic>,
 }
 
+impl Failure {
+    /// The failure with the warnings found before it, which are reported
+    /// with its errors (spec 2.3).
+    fn after(mut self, warnings: &[Diagnostic]) -> Self {
+        self.warnings.splice(0..0, warnings.iter().cloned());
+        self.warnings.truncate(Diagnostics::LIMIT);
+        self
+    }
+}
+
 impl From<Diagnostic> for Failure {
     fn from(d: Diagnostic) -> Self {
         Failure {
@@ -746,7 +756,8 @@ fn run(cli: Cli) -> Outcome {
             let expanded = context.with_libraries(false, |libraries| {
                 diagram::expand(&bytes, fonts.as_ref(), libraries)
             })?;
-            write_text_output(output.as_deref(), &expanded.xml)?;
+            write_text_output(output.as_deref(), &expanded.xml)
+                .map_err(|failure| failure.after(&expanded.warnings))?;
             if json {
                 print_json(&json!({
                     "output": display(output.as_deref()),
@@ -828,11 +839,21 @@ fn run(cli: Cli) -> Outcome {
                     libraries,
                 )
             })?;
-            if to_stdout {
-                write_stdout(&written.png)?;
+            let saved = if to_stdout {
+                write_stdout(&written.png)
             } else {
-                write_file(&output, &written.png)?;
-            }
+                write_file(&output, &written.png)
+            };
+            saved.map_err(|failure| {
+                // Nothing was written, so METADATA_ONLY no longer applies.
+                let found: Vec<_> = written
+                    .warnings
+                    .iter()
+                    .filter(|d| d.code != Code::MetadataOnly)
+                    .cloned()
+                    .collect();
+                failure.after(&found)
+            })?;
             if json {
                 print_json(&output::written_json(
                     &written,
