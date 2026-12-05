@@ -41,6 +41,8 @@ pub enum Code {
     EntryRemoved,
     /// Warning: `write --metadata-only` kept pixels that may not match.
     MetadataOnly,
+    /// Warning: a label on a group whose text is on its child cells.
+    RefGroupLabel,
 }
 
 impl Code {
@@ -81,6 +83,7 @@ impl Code {
             Code::LockOutdated => "LOCK_OUTDATED",
             Code::EntryRemoved => "ENTRY_REMOVED",
             Code::MetadataOnly => "METADATA_ONLY",
+            Code::RefGroupLabel => "REF_GROUP_LABEL",
         }
     }
 }

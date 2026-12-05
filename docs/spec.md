@@ -126,6 +126,7 @@ error[REF_NOT_FOUND] page 1 "構成図", cell "db": shapes/cylnder is not found
 | --- | --- |
 | `METADATA_ONLY` | `write --metadata-only` で、PNG の画素がこの図面から描画されていない |
 | `ENTRY_REMOVED` | `library pack` で前の版にあったエントリーがなくなったのに、メジャー版を上げていない |
+| `REF_GROUP_LABEL` | 最上位のセルにラベルがなく、子孫のセルに文字がある `group` にラベルを指定した（[4.3](#43-セル群の参照dpng-ref)） |
 
 ### 2.4 設定ファイル
 
@@ -281,6 +282,7 @@ v0.1.0 の環境変数は `DIP_` で始まる。描画の 5 つは接頭辞を�
 | 参照の除去 | 展開したセルに `dpng-ref` は残らない。以後は普通のセルで、ライブラリの更新は反映されない |
 
 - ラベル・style・その他の属性・独自データの上書きは、最上位のセルが 1 つのとき（`set` 以外）だけ使える。`set` でこれらを指定すると `REF_OVERRIDE`。
+- `group` の最上位のセルにラベルがなく（HTML のタグと空白を除いて文字がない）、子孫のセルに文字がある場合に、ラベルを指定すると警告 `REF_GROUP_LABEL`（`write`・`expand`・`validate`）。draw.io の IBM Cloud・GCP のグループやカードのように、見出しが子のセルにあるエントリーで起きる。ラベルは最上位のセルに加わり、子のセルの見出しはそのまま残るため、文字が 2 つ描かれる。見出しを変えるには、`expand` 後の XML で子のセルの `value`（ラッパーなら `label`）を書き換える。警告には、文字のある子のセルの展開後の ID と文字を最大 3 件まで出す。
 - 展開で作る ID がページ内の既存の ID と重なる場合、`set` のプレースホルダーの ID を他のセルが `parent`・`source`・`target`・`sourcePort`・`targetPort` で参照している場合は `REF_ID_CONFLICT`。
 - 子のセルが何番になるかは `library show REF --json` の `cells` で事前に分かる。エージェントは展開を待たずに `<ID>-2` などへ接続線を書ける。
 - エントリー内の `parent`・`source`・`target`・`sourcePort`・`targetPort` は振り直した ID に対応付ける。
@@ -412,7 +414,7 @@ d-png-cli validate [INPUT] [--json]
 {"valid":true,"pages":1,"cells":9,"refs":4,"warnings":[]}
 ```
 
-エラーがあれば終了コード `1` で、[2.3](#23-エラーと警告) の形式で標準エラーに出す。
+エラーがあれば終了コード `1` で、[2.3](#23-エラーと警告) の形式で標準エラーに出す。展開で見つかった警告（[4.3](#43-セル群の参照dpng-ref) の `REF_GROUP_LABEL`）は `write` と同じく `warnings` に入れ、テキスト表示では標準エラーに出す。終了コードは `0` のまま。
 
 ## 9. ライブラリ
 

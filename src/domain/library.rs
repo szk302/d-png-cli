@@ -402,15 +402,7 @@ impl Entry {
             };
             ids.insert(cells.id(*cell), id);
         }
-        let label_of = |cell: Node<'_, '_>| {
-            if cell.has_tag_name("mxCell") {
-                cell.attribute("value")
-            } else {
-                cell.attribute("label")
-            }
-            .unwrap_or("")
-            .to_owned()
-        };
+        let label_of = |cell: Node<'_, '_>| label(cell).to_owned();
         let infos = cells
             .content
             .iter()
@@ -500,6 +492,46 @@ pub(crate) fn inner<'a, 'i>(node: Node<'a, 'i>) -> Node<'a, 'i> {
             .find(|n| n.has_tag_name("mxCell"))
             .unwrap_or(node)
     }
+}
+
+/// A cell's label: the mxCell's `value`, or the wrapper's `label`.
+pub(crate) fn label<'a>(cell: Node<'a, '_>) -> &'a str {
+    if cell.has_tag_name("mxCell") {
+        cell.attribute("value")
+    } else {
+        cell.attribute("label")
+    }
+    .unwrap_or("")
+}
+
+/// The text a label shows, ignoring HTML tags and spacing; empty when it
+/// shows none.
+pub(crate) fn label_text(label: &str) -> String {
+    let mut text = String::new();
+    let mut in_tag = false;
+    let mut chars = label.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            // As in HTML, `a < b` is text: a tag starts with a name, `/` or `!`.
+            '<' if !in_tag
+                && chars
+                    .peek()
+                    .is_some_and(|n| n.is_ascii_alphabetic() || matches!(n, '/' | '!')) =>
+            {
+                in_tag = true;
+            }
+            '>' if in_tag => {
+                in_tag = false;
+                text.push(' ');
+            }
+            _ if !in_tag => text.push(c),
+            _ => {}
+        }
+    }
+    text.replace("&nbsp;", " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 pub(crate) fn geometry<'a, 'i>(cell: Node<'a, 'i>) -> Option<Node<'a, 'i>> {
@@ -659,5 +691,15 @@ mod tests {
             Some("data:image/png,AA")
         );
         assert_eq!(lib.entries[1].image().unwrap(), None);
+    }
+
+    #[test]
+    fn label_text_leaves_out_tags_and_spacing() {
+        assert_eq!(label_text("<b>VPC</b>&nbsp;"), "VPC");
+        assert_eq!(label_text("Cloud<br>Storage"), "Cloud Storage");
+        assert_eq!(label_text("<div><br/></div>\u{a0} \n"), "");
+        assert_eq!(label_text("<!-- note -->x"), "x");
+        assert_eq!(label_text("a < b > c"), "a < b > c");
+        assert_eq!(label_text(""), "");
     }
 }

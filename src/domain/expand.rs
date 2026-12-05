@@ -10,7 +10,7 @@ use crate::domain::{
     diagnostic::{Code, Diagnostic, Diagnostics, Location},
     diagram,
     element::{Child, Element},
-    library::{self, Cells, Entry, EntryKind, inner, is_cell},
+    library::{self, Cells, Entry, EntryKind, inner, is_cell, label, label_text},
     reference::{ImageRef, Ref},
 };
 
@@ -72,6 +72,7 @@ pub struct ExpandedRef {
 pub struct Expansion {
     pub xml: String,
     pub expanded: Vec<ExpandedRef>,
+    pub warnings: Vec<Diagnostic>,
 }
 
 /// A page's graph model with its 1-based number and name.
@@ -208,6 +209,7 @@ pub fn expand(xml: &str, resolved: &Resolved) -> Result<Expansion, Diagnostics> 
     let mut problems = Diagnostics::default();
     let mut replacements: Vec<(std::ops::Range<usize>, String)> = Vec::new();
     let mut expanded = Vec::new();
+    let mut warnings = Vec::new();
     for page in pages(&doc) {
         let cells = cells(page.model);
         let mut used: HashSet<String> = cells
@@ -260,12 +262,18 @@ pub fn expand(xml: &str, resolved: &Resolved) -> Result<Expansion, Diagnostics> 
             match Placeholder::read(*cell)
                 .and_then(|placeholder| placeholder.expand(entry, &cells, &mut used, resolved))
             {
-                Ok((xml, ids)) => {
-                    replacements.push((cell.range(), xml));
+                Ok(placed) => {
+                    replacements.push((cell.range(), placed.xml));
+                    warnings.extend(
+                        placed
+                            .warnings
+                            .into_iter()
+                            .map(|d| d.at(at.clone()).reference(text)),
+                    );
                     expanded.push(ExpandedRef {
                         location: at,
                         reference: text.to_owned(),
-                        result: Expanded::Cells(ids),
+                        result: Expanded::Cells(placed.ids),
                     });
                 }
                 Err(found) => {
@@ -292,6 +300,7 @@ pub fn expand(xml: &str, resolved: &Resolved) -> Result<Expansion, Diagnostics> 
     Ok(Expansion {
         xml: output,
         expanded,
+        warnings,
     })
 }
 
@@ -317,6 +326,14 @@ struct Placeholder {
 }
 
 type Problems = Vec<Diagnostic>;
+
+/// A placeholder's expansion: the entry's cells as XML, their IDs with the
+/// top-level cells first, and warnings about how the placeholder uses them.
+struct Placed {
+    xml: String,
+    ids: Vec<String>,
+    warnings: Vec<Diagnostic>,
+}
 
 fn problem(code: Code, message: impl Into<String>) -> Problems {
     vec![Diagnostic::new(code, message)]
@@ -515,15 +532,14 @@ impl Placeholder {
         }
     }
 
-    /// The entry's cells as XML for this placeholder, and their IDs, the
-    /// top-level cells first.
+    /// The entry's cells for this placeholder.
     fn expand(
         &self,
         entry: &Entry,
         page: &[Node<'_, '_>],
         used: &mut HashSet<String>,
         resolved: &Resolved,
-    ) -> Result<(String, Vec<String>), Problems> {
+    ) -> Result<Placed, Problems> {
         let kind = entry.kind();
         self.check(kind)?;
         let invalid = |e: anyhow::Error| problem(Code::RefKind, format!("invalid entry: {e:#}"));
@@ -592,6 +608,13 @@ impl Placeholder {
         if !conflicts.is_empty() {
             return Err(conflicts);
         }
+        let warnings = if kind == EntryKind::Group {
+            self.group_label(&entry_cells, top[0], &ids)
+                .into_iter()
+                .collect()
+        } else {
+            Vec::new()
+        };
 
         let (origin_x, origin_y) = entry_cells.origin();
         let (dx, dy) = (self.x - origin_x, self.y - origin_y);
@@ -616,7 +639,56 @@ impl Placeholder {
             }
             element.write(&mut out);
         }
-        Ok((out, order))
+        Ok(Placed {
+            xml: out,
+            ids: order,
+            warnings,
+        })
+    }
+
+    /// Warns when a label goes on a group's top-level cell that shows none,
+    /// while the entry's text is on its child cells: the label is drawn in
+    /// addition to that text, not instead of it.
+    fn group_label(
+        &self,
+        cells: &Cells<'_, '_>,
+        top: Node<'_, '_>,
+        ids: &HashMap<String, String>,
+    ) -> Option<Diagnostic> {
+        /// At most this many child cells are named.
+        const SHOWN: usize = 3;
+        /// Longer texts are cut to this many characters.
+        const LENGTH: usize = 30;
+        if label_text(self.label.as_deref()?).is_empty() || !label_text(label(top)).is_empty() {
+            return None;
+        }
+        let texts: Vec<String> = cells
+            .content
+            .iter()
+            .filter(|c| !cells.is_top(**c))
+            .filter_map(|c| {
+                let text = label_text(label(*c));
+                let text = match text.char_indices().nth(LENGTH) {
+                    Some((end, _)) => format!("{}…", &text[..end]),
+                    None if text.is_empty() => return None,
+                    None => text,
+                };
+                Some(format!("{} {text:?}", ids[&cells.id(*c)]))
+            })
+            .collect();
+        if texts.is_empty() {
+            return None;
+        }
+        let mut shown = texts[..texts.len().min(SHOWN)].join(", ");
+        if texts.len() > SHOWN {
+            shown.push_str(", …");
+        }
+        Some(Diagnostic::new(
+            Code::RefGroupLabel,
+            format!(
+                "the group's top cell has no label, so this label is drawn in addition to the entry's text on its child cells ({shown}); to change that text, edit those cells after `expand`"
+            ),
+        ))
     }
 
     /// Applies the placeholder's overrides to the entry's top-level cell.

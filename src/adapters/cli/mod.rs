@@ -743,8 +743,10 @@ fn run(cli: Cli) -> Outcome {
                     "output": display(output.as_deref()),
                     "pages": expanded.pages,
                     "expanded": output::expanded_json(&expanded.expanded),
-                    "warnings": [],
+                    "warnings": output::warnings_json(&expanded.warnings),
                 }))?;
+            } else {
+                eprint!("{}", output::diagnostics(&[], &expanded.warnings, false));
             }
             Ok(())
         }
@@ -759,8 +761,10 @@ fn run(cli: Cli) -> Outcome {
                     "pages": validation.pages,
                     "cells": validation.cells,
                     "refs": validation.refs,
-                    "warnings": [],
+                    "warnings": output::warnings_json(&validation.warnings),
                 }))?;
+            } else {
+                eprint!("{}", output::diagnostics(&[], &validation.warnings, false));
             }
             Ok(())
         }

@@ -20,6 +20,8 @@ pub struct Expanded {
     pub pages: usize,
     pub cells: usize,
     pub expanded: Vec<ExpandedRef>,
+    /// How the references use their entries (spec 4.3), such as `REF_GROUP_LABEL`.
+    pub warnings: Vec<Diagnostic>,
 }
 
 /// Expands the references of a diagram given as XML or `.drawio.png`, checks
@@ -45,6 +47,7 @@ pub fn expand(
         pages: summary.pages,
         cells: summary.cells,
         expanded: expansion.expanded,
+        warnings: expansion.warnings,
     })
 }
 
@@ -54,6 +57,7 @@ pub struct Validation {
     pub pages: usize,
     pub cells: usize,
     pub refs: usize,
+    pub warnings: Vec<Diagnostic>,
 }
 
 pub fn validate(input: &[u8], libraries: &Libraries<'_>) -> Result<Validation, Diagnostics> {
@@ -62,6 +66,7 @@ pub fn validate(input: &[u8], libraries: &Libraries<'_>) -> Result<Validation, D
         pages: expanded.pages,
         cells: expanded.cells,
         refs: expanded.expanded.len(),
+        warnings: expanded.warnings,
     })
 }
 
@@ -109,7 +114,7 @@ pub fn write(request: WriteRequest<'_>, libraries: &Libraries<'_>) -> Result<Wri
         )
         .into());
     }
-    let mut warnings = Vec::new();
+    let mut warnings = expanded.warnings;
     let pixels = match request.pixels {
         Pixels::Render {
             renderer,

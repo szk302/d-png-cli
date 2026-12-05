@@ -66,12 +66,17 @@ pub fn diagnostic_text(level: &str, d: &Diagnostic) -> String {
     text
 }
 
+/// The `warnings` of a JSON result (spec 2.3).
+pub fn warnings_json(warnings: &[Diagnostic]) -> Value {
+    Value::Array(warnings.iter().map(diagnostic_json).collect())
+}
+
 /// The errors and warnings on standard error, as text or one JSON line.
 pub fn diagnostics(errors: &[Diagnostic], warnings: &[Diagnostic], json: bool) -> String {
     if json {
         let value = json!({
             "errors": errors.iter().map(diagnostic_json).collect::<Vec<_>>(),
-            "warnings": warnings.iter().map(diagnostic_json).collect::<Vec<_>>(),
+            "warnings": warnings_json(warnings),
         });
         return format!("{value}\n");
     }
@@ -119,7 +124,7 @@ pub fn written_json(written: &Written, output: &str, renderer: Option<&str>) -> 
         "page": written.page,
         "pages": written.pages,
         "expanded": expanded_json(&written.expanded),
-        "warnings": written.warnings.iter().map(diagnostic_json).collect::<Vec<_>>(),
+        "warnings": warnings_json(&written.warnings),
     })
 }
 
@@ -549,7 +554,7 @@ pub fn packed_json(packed: &Packed, path: &str) -> Value {
         "entries": packed.entries,
         "added": packed.added.iter().map(|i| i.to_string()).collect::<Vec<_>>(),
         "removed": packed.removed.iter().map(|i| i.to_string()).collect::<Vec<_>>(),
-        "warnings": packed.warnings.iter().map(diagnostic_json).collect::<Vec<_>>(),
+        "warnings": warnings_json(&packed.warnings),
     })
 }
 
