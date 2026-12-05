@@ -102,11 +102,12 @@ d-png-cli library preview cylinder -o "$tmp/candidates.png"   # 候補を並べ�
 ```
 
 - **種類で書けるものが決まる**（`library search` の 2 列目）。`image`・`shape` は幅・高さを指定できる（片方なら縦横比を保つ）。
-  `edge` は `source`・`target` を書く。`group` はラベル・style を最上位のセルに適用し、幅・高さは指定できない。
-  `set` は位置だけ。迷ったら `vertex`・`edge` 属性は書かない。
-- **`group` の見出しは子のセルにあることが多い**（IBM Cloud・GCP のグループやカードなど）。`library show <参照>` の `cells` で
-  最上位（`<ID>`）のラベルが空なら、`value` を書いても見出しは変わらず、文字が 2 つ並ぶ（警告 `REF_GROUP_LABEL`）。
-  見出しを変えるときは `value` を書かずに `d-png-cli expand` で展開し、子のセル（`<ID>-1` など）の `value` を書き換えて write する。
+  `edge` は `source`・`target` を書く。`group` はラベル・style・セルの属性（`connectable="0"` など）を最上位のセルに適用し、
+  幅・高さは指定できない。`set` は位置だけ。迷ったら `vertex`・`edge` 属性は書かない。
+- **`group` の見出しは子のセルにあることが多い**（IBM Cloud・GCP のグループやカードなど）。`library show <参照>` の `cells` で、
+  最上位（`<ID>`）のラベルが空で、子のセル（`<ID>-1` など）にラベルがあれば、`value` を書いても見出しは変わらず、
+  文字が 2 つ並ぶ（警告 `REF_GROUP_LABEL`）。見出しを変えるときは `value` を書かずに `d-png-cli expand` で展開し、
+  子のセルのラベル（`<mxCell>` なら `value`、`<object>`・`<UserObject>` ならその `label`）を書き換えて write する。
 - **複数セルのエントリー**は、最上位のセルがプレースホルダーの ID になり、子は `<ID>-1`、`<ID>-2`… になる。
   最上位が複数（`set`）なら全セルが `<ID>-1`… になり、`<ID>` 自体は残らない。中のセルへ接続するときは
   `library show <参照>` の `cells` で ID を確かめる。
@@ -122,7 +123,7 @@ d-png-cli library preview cylinder -o "$tmp/candidates.png"   # 候補を並べ�
 | `REF_NOT_FOUND` | `candidates` を確認し、`library search` で正しい参照文字列を探す |
 | `REF_KIND` | `image=lib:` を画像以外に使っていないか、`vertex`・`edge` の指定が種類と合っているか確かめる |
 | `REF_OVERRIDE` | `library show` の種類を見て、許されない幅・高さ・ラベル・style の指定を外す |
-| `REF_GROUP_LABEL`（警告） | 見出しを変えるつもりなら `value` を外し、`expand` 後の XML で警告に出た子のセルの `value` を書き換える。枠にも別のラベルを付けるつもりならそのままでよい |
+| `REF_GROUP_LABEL`（警告） | 見出しを変えるつもりなら `value` を外し、`expand` 後の XML で警告に出た子のセルのラベル（`value`、`<object>`・`<UserObject>` なら `label`）を書き換える。枠にも別のラベルを付けるつもりならそのままでよい |
 | `REF_ID_CONFLICT` | プレースホルダーの ID を変える。`set` の ID を参照していれば `<ID>-n` に直す |
 | `ID_DANGLING`・`ID_DUPLICATE` | `parent`・`source`・`target` の参照先と ID の重複を直す（全件まとめて報告される） |
 | `IMAGE_CHANGED` | read の後でライブラリの画像が変わった。元の画像が必要ならユーザーに相談する |

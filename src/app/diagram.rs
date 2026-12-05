@@ -6,7 +6,7 @@ use crate::{
     domain::{
         check,
         compact::{self, Compacted, KeptImage},
-        diagnostic::{Code, Diagnostic, Diagnostics},
+        diagnostic::{Code, Diagnostic, Diagnostics, Failed},
         diagram, drawio_png,
         expand::{self, ExpandedRef},
         fonts::FontPolicy,
@@ -25,21 +25,26 @@ pub struct Expanded {
 }
 
 /// Expands the references of a diagram given as XML or `.drawio.png`, checks
-/// the result, and applies the font policy (spec 6).
+/// the result, and applies the font policy (spec 6). Errors after the
+/// expansion keep its warnings.
 pub fn expand(
     input: &[u8],
     fonts: Option<&FontPolicy>,
     libraries: &Libraries<'_>,
-) -> Result<Expanded, Diagnostics> {
+) -> Result<Expanded, Failed> {
     let xml = diagram::decode(input)?;
     let references = expand::references(&xml)?;
     let resolved = libraries.resolve(&references)?;
     let expansion = expand::expand(&xml, &resolved)?;
-    let summary = check::check(&expansion.xml)?;
+    let failed = |errors: Diagnostics| Failed {
+        errors,
+        warnings: expansion.warnings.clone(),
+    };
+    let summary = check::check(&expansion.xml).map_err(failed)?;
     let xml = match fonts {
         Some(policy) => policy
             .apply(&expansion.xml)
-            .map_err(|e| Diagnostics::from(Diagnostic::from_error(Code::XmlStructure, &e)))?,
+            .map_err(|e| failed(Diagnostic::from_error(Code::XmlStructure, &e).into()))?,
         None => expansion.xml,
     };
     Ok(Expanded {
@@ -60,7 +65,7 @@ pub struct Validation {
     pub warnings: Vec<Diagnostic>,
 }
 
-pub fn validate(input: &[u8], libraries: &Libraries<'_>) -> Result<Validation, Diagnostics> {
+pub fn validate(input: &[u8], libraries: &Libraries<'_>) -> Result<Validation, Failed> {
     let expanded = expand(input, None, libraries)?;
     Ok(Validation {
         pages: expanded.pages,
@@ -101,56 +106,74 @@ pub struct Written {
     pub warnings: Vec<Diagnostic>,
 }
 
-/// Expands, checks, renders and embeds a diagram (spec 5).
-pub fn write(request: WriteRequest<'_>, libraries: &Libraries<'_>) -> Result<Written, Diagnostics> {
+/// Expands, checks, renders and embeds a diagram (spec 5). Errors after the
+/// expansion keep its warnings.
+pub fn write(request: WriteRequest<'_>, libraries: &Libraries<'_>) -> Result<Written, Failed> {
     let expanded = expand(request.input, request.fonts, libraries)?;
-    if request.page == 0 || request.page > expanded.pages {
-        return Err(Diagnostic::new(
-            Code::Usage,
-            format!(
-                "--page {} is out of range: the diagram has {} page(s)",
-                request.page, expanded.pages
-            ),
-        )
-        .into());
-    }
-    let mut warnings = expanded.warnings;
-    let pixels = match request.pixels {
-        Pixels::Render {
-            renderer,
-            allow_network,
-        } => renderer.render(&expanded.xml, request.page, allow_network)?,
-        Pixels::Keep(base) => {
-            warnings.push(Diagnostic::new(
-                Code::MetadataOnly,
-                "the PNG pixels are not rendered from this diagram (--metadata-only)",
-            ));
-            match base {
-                Some(bytes) => {
-                    drawio_png::validate(bytes).map_err(|e| {
-                        Diagnostics::from(Diagnostic::from_error(Code::PngInvalid, &e))
-                    })?;
-                    bytes.to_vec()
-                }
-                None => drawio_png::transparent().map_err(|e| {
-                    Diagnostics::from(Diagnostic::from_error(Code::RenderFailed, &e))
-                })?,
-            }
+    let page = request.page;
+    let kept = matches!(request.pixels, Pixels::Keep(_));
+    let (png, (width, height)) = match embed(&expanded, page, request.pixels) {
+        Ok(embedded) => embedded,
+        Err(errors) => {
+            return Err(Failed {
+                errors,
+                warnings: expanded.warnings,
+            });
         }
     };
-    let png = drawio_png::embed(&pixels, &expanded.xml)
-        .map_err(|e| Diagnostics::from(Diagnostic::from_error(Code::PngInvalid, &e)))?;
-    let (width, height) = drawio_png::dimensions(&png)
-        .map_err(|e| Diagnostics::from(Diagnostic::from_error(Code::PngInvalid, &e)))?;
+    let mut warnings = expanded.warnings;
+    if kept {
+        warnings.push(Diagnostic::new(
+            Code::MetadataOnly,
+            "the PNG pixels are not rendered from this diagram (--metadata-only)",
+        ));
+    }
     Ok(Written {
         png,
         width,
         height,
-        page: request.page,
+        page,
         pages: expanded.pages,
         expanded: expanded.expanded,
         warnings,
     })
+}
+
+/// The PNG of an expanded diagram, rendered or kept, with the diagram
+/// embedded, and its width and height.
+fn embed(
+    expanded: &Expanded,
+    page: usize,
+    pixels: Pixels<'_>,
+) -> Result<(Vec<u8>, (u32, u32)), Diagnostics> {
+    if page == 0 || page > expanded.pages {
+        return Err(Diagnostic::new(
+            Code::Usage,
+            format!(
+                "--page {page} is out of range: the diagram has {} page(s)",
+                expanded.pages
+            ),
+        )
+        .into());
+    }
+    let pixels = match pixels {
+        Pixels::Render {
+            renderer,
+            allow_network,
+        } => renderer.render(&expanded.xml, page, allow_network)?,
+        Pixels::Keep(Some(bytes)) => {
+            drawio_png::validate(bytes)
+                .map_err(|e| Diagnostics::from(Diagnostic::from_error(Code::PngInvalid, &e)))?;
+            bytes.to_vec()
+        }
+        Pixels::Keep(None) => drawio_png::transparent()
+            .map_err(|e| Diagnostics::from(Diagnostic::from_error(Code::RenderFailed, &e)))?,
+    };
+    let png = drawio_png::embed(&pixels, &expanded.xml)
+        .map_err(|e| Diagnostics::from(Diagnostic::from_error(Code::PngInvalid, &e)))?;
+    let size = drawio_png::dimensions(&png)
+        .map_err(|e| Diagnostics::from(Diagnostic::from_error(Code::PngInvalid, &e)))?;
+    Ok((png, size))
 }
 
 /// The XML for an agent to edit (spec 7).

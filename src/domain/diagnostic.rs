@@ -201,3 +201,34 @@ impl fmt::Display for Diagnostics {
 }
 
 impl std::error::Error for Diagnostics {}
+
+/// The errors that stopped a command, with the warnings found before it
+/// stopped: both are reported together (spec 2.3).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Failed {
+    pub errors: Diagnostics,
+    pub warnings: Vec<Diagnostic>,
+}
+
+impl From<Diagnostics> for Failed {
+    fn from(errors: Diagnostics) -> Self {
+        Failed {
+            errors,
+            warnings: Vec::new(),
+        }
+    }
+}
+
+impl From<Diagnostic> for Failed {
+    fn from(error: Diagnostic) -> Self {
+        Diagnostics::from(error).into()
+    }
+}
+
+impl fmt::Display for Failed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.errors.fmt(f)
+    }
+}
+
+impl std::error::Error for Failed {}

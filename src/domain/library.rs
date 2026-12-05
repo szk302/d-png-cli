@@ -504,12 +504,23 @@ pub(crate) fn label<'a>(cell: Node<'a, '_>) -> &'a str {
     .unwrap_or("")
 }
 
-/// The text a label shows, ignoring HTML tags and spacing; empty when it
-/// shows none.
-pub(crate) fn label_text(label: &str) -> String {
+/// The text a label shows, with its spacing collapsed; empty when it shows
+/// none. An HTML label (`html=1`) loses its tags and has its character
+/// references decoded; any other label is shown as written.
+pub(crate) fn label_text(label: &str, html: bool) -> String {
+    let text = if html {
+        decode_references(&strip_tags(label))
+    } else {
+        label.to_owned()
+    };
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// HTML without its tags; each tag leaves a space.
+fn strip_tags(html: &str) -> String {
     let mut text = String::new();
     let mut in_tag = false;
-    let mut chars = label.chars().peekable();
+    let mut chars = html.chars().peekable();
     while let Some(c) = chars.next() {
         match c {
             // As in HTML, `a < b` is text: a tag starts with a name, `/` or `!`.
@@ -528,10 +539,51 @@ pub(crate) fn label_text(label: &str) -> String {
             _ => {}
         }
     }
-    text.replace("&nbsp;", " ")
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
+    text
+}
+
+/// Decodes numeric character references and the named ones draw.io writes
+/// (`&lt;`, `&gt;`, `&amp;`, `&quot;`, `&apos;`, `&nbsp;`); others stay.
+fn decode_references(text: &str) -> String {
+    /// Longest reference decoded, between `&` and `;` (`#x10FFFF`).
+    const LONGEST: usize = 8;
+    let decode = |name: &str| -> Option<char> {
+        Some(match name {
+            "lt" => '<',
+            "gt" => '>',
+            "amp" => '&',
+            "quot" => '"',
+            "apos" => '\'',
+            "nbsp" => '\u{a0}',
+            _ => {
+                let number = name.strip_prefix('#')?;
+                let code = match number.strip_prefix(['x', 'X']) {
+                    Some(hex) => u32::from_str_radix(hex, 16).ok()?,
+                    None => number.parse().ok()?,
+                };
+                char::from_u32(code)?
+            }
+        })
+    };
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(start) = rest.find('&') {
+        out.push_str(&rest[..start]);
+        rest = &rest[start + 1..];
+        let found = rest
+            .find(';')
+            .filter(|end| *end <= LONGEST)
+            .and_then(|end| Some((decode(&rest[..end])?, end)));
+        match found {
+            Some((c, end)) => {
+                out.push(c);
+                rest = &rest[end + 1..];
+            }
+            None => out.push('&'),
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 pub(crate) fn geometry<'a, 'i>(cell: Node<'a, 'i>) -> Option<Node<'a, 'i>> {
@@ -694,12 +746,24 @@ mod tests {
     }
 
     #[test]
-    fn label_text_leaves_out_tags_and_spacing() {
-        assert_eq!(label_text("<b>VPC</b>&nbsp;"), "VPC");
-        assert_eq!(label_text("Cloud<br>Storage"), "Cloud Storage");
-        assert_eq!(label_text("<div><br/></div>\u{a0} \n"), "");
-        assert_eq!(label_text("<!-- note -->x"), "x");
-        assert_eq!(label_text("a < b > c"), "a < b > c");
-        assert_eq!(label_text(""), "");
+    fn html_labels_show_their_text_without_markup() {
+        let html = |label| label_text(label, true);
+        assert_eq!(html("<b>VPC</b>&nbsp;"), "VPC");
+        assert_eq!(html("Cloud<br>Storage"), "Cloud Storage");
+        assert_eq!(html("<div><br/></div>&#160;\u{a0} \n"), "");
+        assert_eq!(html("<!-- note -->x"), "x");
+        assert_eq!(html("a < b > c"), "a < b > c");
+        assert_eq!(html("&lt;&lt;requirement&gt;&gt;"), "<<requirement>>");
+        assert_eq!(html("&lt;b&gt; &amp;amp; &#x41;&#66;"), "<b> &amp; AB");
+        assert_eq!(html("R&D &copy; &#xZZ; &;"), "R&D &copy; &#xZZ; &;");
+        assert_eq!(html(""), "");
+    }
+
+    #[test]
+    fn other_labels_show_as_written() {
+        assert_eq!(label_text("<T>", false), "<T>");
+        assert_eq!(label_text("&lt;b&gt;", false), "&lt;b&gt;");
+        assert_eq!(label_text(" a\n b ", false), "a b");
+        assert_eq!(label_text(" \u{a0}", false), "");
     }
 }

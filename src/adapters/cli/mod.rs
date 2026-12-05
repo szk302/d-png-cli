@@ -30,7 +30,7 @@ use crate::{
         vscode::{self, EntryIds},
     },
     domain::{
-        diagnostic::{Code, Diagnostic, Diagnostics},
+        diagnostic::{Code, Diagnostic, Diagnostics, Failed},
         fonts::{self, FontPolicy},
         library::EntryKind,
         library_file::Source,
@@ -367,6 +367,15 @@ impl From<Diagnostics> for Failure {
         Failure {
             problems,
             warnings: Vec::new(),
+        }
+    }
+}
+
+impl From<Failed> for Failure {
+    fn from(failed: Failed) -> Self {
+        Failure {
+            problems: failed.errors,
+            warnings: failed.warnings,
         }
     }
 }

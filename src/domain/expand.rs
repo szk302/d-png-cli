@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::domain::{
     codec,
-    diagnostic::{Code, Diagnostic, Diagnostics, Location},
+    diagnostic::{Code, Diagnostic, Diagnostics, Failed, Location},
     diagram,
     element::{Child, Element},
     library::{self, Cells, Entry, EntryKind, inner, is_cell, label, label_text},
@@ -202,14 +202,14 @@ pub fn references(xml: &str) -> Result<References, Diagnostics> {
 
 /// Expands every reference of a normalized diagram with resolved libraries.
 /// Every reference must be in `resolved`; problems with how a reference uses
-/// its entry are reported together.
-pub fn expand(xml: &str, resolved: &Resolved) -> Result<Expansion, Diagnostics> {
+/// its entry are reported together, with the warnings about the others.
+pub fn expand(xml: &str, resolved: &Resolved) -> Result<Expansion, Failed> {
     let doc = diagram::parse(xml)
         .map_err(|e| Diagnostics::from(Diagnostic::from_error(Code::XmlSyntax, &e)))?;
     let mut problems = Diagnostics::default();
     let mut replacements: Vec<(std::ops::Range<usize>, String)> = Vec::new();
     let mut expanded = Vec::new();
-    let mut warnings = Vec::new();
+    let mut warnings = Diagnostics::default();
     for page in pages(&doc) {
         let cells = cells(page.model);
         let mut used: HashSet<String> = cells
@@ -264,12 +264,9 @@ pub fn expand(xml: &str, resolved: &Resolved) -> Result<Expansion, Diagnostics> 
             {
                 Ok(placed) => {
                     replacements.push((cell.range(), placed.xml));
-                    warnings.extend(
-                        placed
-                            .warnings
-                            .into_iter()
-                            .map(|d| d.at(at.clone()).reference(text)),
-                    );
+                    for d in placed.warnings {
+                        warnings.push(d.at(at.clone()).reference(text));
+                    }
                     expanded.push(ExpandedRef {
                         location: at,
                         reference: text.to_owned(),
@@ -290,7 +287,10 @@ pub fn expand(xml: &str, resolved: &Resolved) -> Result<Expansion, Diagnostics> 
         }
     }
     if !problems.is_empty() {
-        return Err(problems);
+        return Err(Failed {
+            errors: problems,
+            warnings: warnings.0,
+        });
     }
     replacements.sort_by_key(|(range, _)| range.start);
     let mut output = xml.to_owned();
@@ -300,7 +300,7 @@ pub fn expand(xml: &str, resolved: &Resolved) -> Result<Expansion, Diagnostics> 
     Ok(Expansion {
         xml: output,
         expanded,
-        warnings,
+        warnings: warnings.0,
     })
 }
 
@@ -659,7 +659,18 @@ impl Placeholder {
         const SHOWN: usize = 3;
         /// Longer texts are cut to this many characters.
         const LENGTH: usize = 30;
-        if label_text(self.label.as_deref()?).is_empty() || !label_text(label(top)).is_empty() {
+        // The label as the expanded cell shows it: with the merged style and
+        // the placeholder's cell attributes.
+        let entry = inner(top);
+        let style = merge_style(entry.attribute("style").unwrap_or(""), &self.style);
+        let visible = self
+            .extra
+            .iter()
+            .find(|(key, _)| key == "visible")
+            .map(|(_, value)| value.as_str())
+            .or_else(|| entry.attribute("visible"));
+        if shown_text(self.label.as_deref()?, &style, visible).is_empty() || !shown(top).is_empty()
+        {
             return None;
         }
         let texts: Vec<String> = cells
@@ -667,7 +678,7 @@ impl Placeholder {
             .iter()
             .filter(|c| !cells.is_top(**c))
             .filter_map(|c| {
-                let text = label_text(label(*c));
+                let text = shown(*c);
                 let text = match text.char_indices().nth(LENGTH) {
                     Some((end, _)) => format!("{}…", &text[..end]),
                     None if text.is_empty() => return None,
@@ -815,6 +826,26 @@ impl Placeholder {
             }
         }
     }
+}
+
+/// The text a cell of an entry shows as its label.
+fn shown(cell: Node<'_, '_>) -> String {
+    let inner = inner(cell);
+    shown_text(
+        label(cell),
+        inner.attribute("style").unwrap_or(""),
+        inner.attribute("visible"),
+    )
+}
+
+/// The text a label shows on a cell with this style and `visible` attribute:
+/// none when `noLabel=1` or `visible="0"` hides it; an HTML label (`html=1`)
+/// without its markup; any other label as written.
+fn shown_text(label: &str, style: &str, visible: Option<&str>) -> String {
+    if visible == Some("0") || library::style_value(style, "noLabel") == Some("1") {
+        return String::new();
+    }
+    label_text(label, library::style_value(style, "html") == Some("1"))
 }
 
 fn inner_mut(cell: &mut Element) -> Option<&mut Element> {
