@@ -176,6 +176,18 @@ fn a_set_gets_numbered_ids_with_parents_and_edges_remapped() {
             "{placeholder}"
         );
     }
+    let problems = expand(
+        r#"<mxCell id="s" value="x" style="fillColor=red;" parent="1" dpng-ref="lib/group"/>"#,
+    )
+    .unwrap_err();
+    let messages: Vec<_> = problems.0.iter().map(|d| d.message.as_str()).collect();
+    assert_eq!(
+        messages,
+        [
+            "a set has several top-level cells and takes no label",
+            "a set has several top-level cells and takes no style"
+        ]
+    );
 }
 
 #[test]

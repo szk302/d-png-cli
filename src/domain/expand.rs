@@ -428,10 +428,10 @@ impl Placeholder {
     fn overrides(&self) -> Vec<&'static str> {
         let mut found = Vec::new();
         if self.label.is_some() {
-            found.push("a label");
+            found.push("label");
         }
         if !self.style.is_empty() {
-            found.push("a style");
+            found.push("style");
         }
         if !self.extra.is_empty() {
             found.push("cell attributes");
