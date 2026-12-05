@@ -7,10 +7,10 @@ use std::collections::{HashMap, HashSet};
 
 use crate::domain::{
     codec,
-    diagnostic::{Code, Diagnostic, Diagnostics, Location},
+    diagnostic::{Code, Diagnostic, Diagnostics, Failed, Location},
     diagram,
     element::{Child, Element},
-    library::{self, Cells, Entry, EntryKind, inner, is_cell},
+    library::{self, Cells, Entry, EntryKind, inner, is_cell, label, label_text},
     reference::{ImageRef, Ref},
 };
 
@@ -72,6 +72,7 @@ pub struct ExpandedRef {
 pub struct Expansion {
     pub xml: String,
     pub expanded: Vec<ExpandedRef>,
+    pub warnings: Vec<Diagnostic>,
 }
 
 /// A page's graph model with its 1-based number and name.
@@ -201,15 +202,20 @@ pub fn references(xml: &str) -> Result<References, Diagnostics> {
 
 /// Expands every reference of a normalized diagram with resolved libraries.
 /// Every reference must be in `resolved`; problems with how a reference uses
-/// its entry are reported together.
-pub fn expand(xml: &str, resolved: &Resolved) -> Result<Expansion, Diagnostics> {
+/// its entry are reported together, with the warnings about the others.
+pub fn expand(xml: &str, resolved: &Resolved) -> Result<Expansion, Failed> {
     let doc = diagram::parse(xml)
         .map_err(|e| Diagnostics::from(Diagnostic::from_error(Code::XmlSyntax, &e)))?;
     let mut problems = Diagnostics::default();
     let mut replacements: Vec<(std::ops::Range<usize>, String)> = Vec::new();
     let mut expanded = Vec::new();
+    let mut warnings = Diagnostics::default();
     for page in pages(&doc) {
         let cells = cells(page.model);
+        let by_id: HashMap<&str, Node<'_, '_>> = cells
+            .iter()
+            .filter_map(|c| Some((c.attribute("id")?, *c)))
+            .collect();
         let mut used: HashSet<String> = cells
             .iter()
             .filter_map(|c| c.attribute("id"))
@@ -260,12 +266,19 @@ pub fn expand(xml: &str, resolved: &Resolved) -> Result<Expansion, Diagnostics> 
             match Placeholder::read(*cell)
                 .and_then(|placeholder| placeholder.expand(entry, &cells, &mut used, resolved))
             {
-                Ok((xml, ids)) => {
-                    replacements.push((cell.range(), xml));
+                Ok(placed) => {
+                    replacements.push((cell.range(), placed.xml));
+                    // The warnings are about what the placeholder shows: none
+                    // when the page does not draw it.
+                    if !hidden_on_page(*cell, &by_id) {
+                        for d in placed.warnings {
+                            warnings.push(d.at(at.clone()).reference(text));
+                        }
+                    }
                     expanded.push(ExpandedRef {
                         location: at,
                         reference: text.to_owned(),
-                        result: Expanded::Cells(ids),
+                        result: Expanded::Cells(placed.ids),
                     });
                 }
                 Err(found) => {
@@ -282,7 +295,10 @@ pub fn expand(xml: &str, resolved: &Resolved) -> Result<Expansion, Diagnostics> 
         }
     }
     if !problems.is_empty() {
-        return Err(problems);
+        return Err(Failed {
+            errors: problems,
+            warnings: warnings.0,
+        });
     }
     replacements.sort_by_key(|(range, _)| range.start);
     let mut output = xml.to_owned();
@@ -292,6 +308,7 @@ pub fn expand(xml: &str, resolved: &Resolved) -> Result<Expansion, Diagnostics> 
     Ok(Expansion {
         xml: output,
         expanded,
+        warnings: warnings.0,
     })
 }
 
@@ -317,6 +334,14 @@ struct Placeholder {
 }
 
 type Problems = Vec<Diagnostic>;
+
+/// A placeholder's expansion: the entry's cells as XML, their IDs with the
+/// top-level cells first, and warnings about how the placeholder uses them.
+struct Placed {
+    xml: String,
+    ids: Vec<String>,
+    warnings: Vec<Diagnostic>,
+}
 
 fn problem(code: Code, message: impl Into<String>) -> Problems {
     vec![Diagnostic::new(code, message)]
@@ -428,10 +453,10 @@ impl Placeholder {
     fn overrides(&self) -> Vec<&'static str> {
         let mut found = Vec::new();
         if self.label.is_some() {
-            found.push("a label");
+            found.push("label");
         }
         if !self.style.is_empty() {
-            found.push("a style");
+            found.push("style");
         }
         if !self.extra.is_empty() {
             found.push("cell attributes");
@@ -515,15 +540,14 @@ impl Placeholder {
         }
     }
 
-    /// The entry's cells as XML for this placeholder, and their IDs, the
-    /// top-level cells first.
+    /// The entry's cells for this placeholder.
     fn expand(
         &self,
         entry: &Entry,
         page: &[Node<'_, '_>],
         used: &mut HashSet<String>,
         resolved: &Resolved,
-    ) -> Result<(String, Vec<String>), Problems> {
+    ) -> Result<Placed, Problems> {
         let kind = entry.kind();
         self.check(kind)?;
         let invalid = |e: anyhow::Error| problem(Code::RefKind, format!("invalid entry: {e:#}"));
@@ -592,6 +616,13 @@ impl Placeholder {
         if !conflicts.is_empty() {
             return Err(conflicts);
         }
+        let warnings = if kind == EntryKind::Group {
+            self.group_label(&entry_cells, top[0], &ids)
+                .into_iter()
+                .collect()
+        } else {
+            Vec::new()
+        };
 
         let (origin_x, origin_y) = entry_cells.origin();
         let (dx, dy) = (self.x - origin_x, self.y - origin_y);
@@ -616,7 +647,96 @@ impl Placeholder {
             }
             element.write(&mut out);
         }
-        Ok((out, order))
+        Ok(Placed {
+            xml: out,
+            ids: order,
+            warnings,
+        })
+    }
+
+    /// Warns when a label goes on a group's top-level cell that shows none,
+    /// while the entry's text is on its child cells: the label is drawn in
+    /// addition to that text, not instead of it.
+    fn group_label<'a, 'i>(
+        &self,
+        cells: &Cells<'a, 'i>,
+        top: Node<'a, 'i>,
+        ids: &HashMap<String, String>,
+    ) -> Option<Diagnostic> {
+        /// At most this many child cells are named.
+        const SHOWN: usize = 3;
+        /// Longer texts are cut to this many characters.
+        const LENGTH: usize = 30;
+        // A cell's attribute once expanded: the top-level cell takes the
+        // placeholder's cell attributes.
+        let is = |cell: Node<'a, 'i>, key: &str, value: &str| match self
+            .extra
+            .iter()
+            .find(|(k, _)| cell == top && k == key)
+        {
+            Some((_, v)) => v == value,
+            None => inner(cell).attribute(key) == Some(value),
+        };
+        // draw.io draws neither an invisible cell nor the descendants of an
+        // invisible or collapsed one.
+        let by_id: HashMap<String, Node<'a, 'i>> =
+            cells.content.iter().map(|c| (cells.id(*c), *c)).collect();
+        let hidden = |cell: Node<'a, 'i>| {
+            let mut current = cell;
+            // A parent cycle is an error of the entry; stop walking anyway.
+            for _ in 0..=cells.content.len() {
+                if is(current, "visible", "0") {
+                    return true;
+                }
+                let Some(parent) = inner(current)
+                    .attribute("parent")
+                    .and_then(|p| by_id.get(p))
+                else {
+                    return false;
+                };
+                if is(*parent, "collapsed", "1") {
+                    return true;
+                }
+                current = *parent;
+            }
+            false
+        };
+        let style = |cell: Node<'a, 'i>| inner(cell).attribute("style").unwrap_or("");
+        // The label as the expanded cell shows it, with the merged style.
+        let merged = merge_style(style(top), &self.style);
+        if hidden(top)
+            || shown_text(self.label.as_deref()?, &merged).is_empty()
+            || !shown_text(label(top), style(top)).is_empty()
+        {
+            return None;
+        }
+        let texts: Vec<String> = cells
+            .content
+            .iter()
+            .filter(|c| !cells.is_top(**c) && !hidden(**c))
+            .filter_map(|c| {
+                let text = shown_text(label(*c), style(*c));
+                let text = match text.char_indices().nth(LENGTH) {
+                    Some((end, _)) => format!("{}…", &text[..end]),
+                    None if text.is_empty() => return None,
+                    None => text,
+                };
+                Some(format!("{} {}", ids[&cells.id(*c)], quote(&text)))
+            })
+            .collect();
+        if texts.is_empty() {
+            return None;
+        }
+        let mut shown = texts[..texts.len().min(SHOWN)].join(", ");
+        if texts.len() > SHOWN {
+            shown.push_str(", …");
+        }
+        Some(Diagnostic::new(
+            Code::RefGroupLabel,
+            format!(
+                "the group's top cell has no label, so this label is drawn in addition to the entry's text on its child cells ({shown}); to change that text, edit those cells after `expand`"
+            ),
+        ))
     }
 
     /// Applies the placeholder's overrides to the entry's top-level cell.
@@ -743,6 +863,58 @@ impl Placeholder {
             }
         }
     }
+}
+
+/// Text in double quotes for a message: `"` and `\` escaped, control
+/// characters as `\u{…}`, and the rest as is, joiners included, so that an
+/// emoji sequence reads as drawn.
+fn quote(text: &str) -> String {
+    let mut quoted = String::from('"');
+    for c in text.chars() {
+        match c {
+            '"' | '\\' => {
+                quoted.push('\\');
+                quoted.push(c);
+            }
+            c if c.is_control() => quoted.extend(c.escape_unicode()),
+            c => quoted.push(c),
+        }
+    }
+    quoted.push('"');
+    quoted
+}
+
+/// Whether draw.io leaves a page cell undrawn because an ancestor, a layer
+/// included, is invisible or collapsed.
+fn hidden_on_page(cell: Node<'_, '_>, by_id: &HashMap<&str, Node<'_, '_>>) -> bool {
+    let mut current = cell;
+    // A parent cycle is reported by the check after expansion; stop anyway.
+    for _ in 0..=by_id.len() {
+        let Some(parent) = inner(current)
+            .attribute("parent")
+            .and_then(|p| by_id.get(p))
+        else {
+            return false;
+        };
+        let attributes = inner(*parent);
+        if attributes.attribute("visible") == Some("0")
+            || attributes.attribute("collapsed") == Some("1")
+        {
+            return true;
+        }
+        current = *parent;
+    }
+    false
+}
+
+/// The text a label shows on a visible cell with this style: none when
+/// `noLabel=1` hides it; an HTML label (`html=1`) without its markup; any
+/// other label as written.
+fn shown_text(label: &str, style: &str) -> String {
+    if library::style_value(style, "noLabel") == Some("1") {
+        return String::new();
+    }
+    label_text(label, library::style_value(style, "html") == Some("1"))
 }
 
 fn inner_mut(cell: &mut Element) -> Option<&mut Element> {
@@ -902,6 +1074,17 @@ mod tests {
             ),
             "group;fillColor=blue;"
         );
+    }
+
+    #[test]
+    fn messages_quote_text_as_drawn() {
+        assert_eq!(quote("VPC"), r#""VPC""#);
+        assert_eq!(quote(r#"say "hi" \ bye"#), r#""say \"hi\" \\ bye""#);
+        assert_eq!(
+            quote("\u{1F469}\u{200d}\u{1F4BB}"),
+            "\"\u{1F469}\u{200d}\u{1F4BB}\""
+        );
+        assert_eq!(quote("a\u{7}"), r#""a\u{7}""#);
     }
 
     #[test]

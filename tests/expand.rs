@@ -2,14 +2,17 @@
 mod support;
 
 use d_png_cli::{
-    app::{diagram, libraries::Libraries},
+    app::{
+        diagram::{self, Pixels, WriteRequest},
+        libraries::Libraries,
+    },
     domain::{
         diagnostic::{Code, Diagnostics},
         library::{self, Origin},
         reference::{LibraryName, fingerprint},
     },
 };
-use support::{Memory, cell, compress, geometry, library};
+use support::{Memory, cell, cli, compress, geometry, library, library_file};
 
 const ICON: &str = r#"<mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/><mxCell id="2" style="shape=image;image=data:image/svg+xml,PHN2Zy8+" vertex="1" parent="1"><mxGeometry width="144" height="72" as="geometry"/></mxCell></root></mxGraphModel>"#;
 
@@ -18,6 +21,11 @@ const GROUP: &str = r#"<mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent
 
 // One top-level group whose children keep their own labels.
 const CARD: &str = r#"<mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/><mxCell id="g" value="Group" style="group" vertex="1" connectable="0" parent="1"><mxGeometry width="100" height="40" as="geometry"/></mxCell><mxCell id="a" value="Child A" vertex="1" parent="g"><mxGeometry width="40" height="40" as="geometry"/></mxCell><object id="b" label="Child B"><mxCell vertex="1" parent="g"><mxGeometry x="50" width="40" height="40" as="geometry"/></mxCell></object><mxCell id="c" vertex="1" parent="g"><mxGeometry x="90" width="10" height="10" as="geometry"/></mxCell></root></mxGraphModel>"#;
+
+// A group whose top cell has no label: the heading is on a child, as in draw.io's
+// IBM Cloud and GCP groups. The heading is HTML, a child hides its text, a
+// child is wrapped, and an invisible child hides the text of its own child.
+const FRAME: &str = r#"<mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/><mxCell id="f" value="" style="container=1;html=1;" vertex="1" parent="1"><mxGeometry width="200" height="100" as="geometry"/></mxCell><mxCell id="h" value="&lt;b&gt;VPC &amp;amp; Co&lt;/b&gt;" style="text;html=1;" vertex="1" parent="f"><mxGeometry width="60" height="20" as="geometry"/></mxCell><mxCell id="i" value="Hidden" style="shape=image;noLabel=1;" vertex="1" parent="h"><mxGeometry width="10" height="10" as="geometry"/></mxCell><object id="z" label="Zone"><mxCell vertex="1" parent="f"><mxGeometry y="40" width="60" height="20" as="geometry"/></mxCell></object><mxCell id="k" vertex="1" visible="0" parent="f"><mxGeometry y="60" width="60" height="20" as="geometry"/></mxCell><mxCell id="m" value="Under hidden" vertex="1" parent="k"><mxGeometry width="60" height="20" as="geometry"/></mxCell></root></mxGraphModel>"#;
 
 const PORTS: &str = r#"<mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/><mxCell id="v" vertex="1" parent="1"><mxGeometry width="100" height="40" as="geometry"/></mxCell><mxCell id="p" style="port" vertex="1" parent="v"><mxGeometry x="1" y="0.5" width="4" height="4" relative="1" as="geometry"/></mxCell><mxCell id="w" vertex="1" parent="1"><mxGeometry x="200" width="100" height="40" as="geometry"/></mxCell><mxCell id="q" style="port" vertex="1" parent="w"><mxGeometry y="0.5" width="4" height="4" relative="1" as="geometry"/></mxCell><mxCell id="e" style="sourcePort=p;targetPort=q;endArrow=none;entryX=0;" edge="1" parent="1" source="v" target="w"><mxGeometry relative="1" as="geometry"/></mxCell></root></mxGraphModel>"#;
 
@@ -36,6 +44,7 @@ fn project() -> Memory {
                 {"id": "raw", "data": "data:image/png;base64,iVBORw0KGgo=", "w": 16, "h": 8, "title": "Raw", "aspect": "fixed"},
                 {"id": "linked", "data": "https://example.com/icon.svg", "w": 32, "h": 32, "title": "Linked"},
                 {"id": "card", "xml": CARD, "w": 100, "h": 40, "title": "Card"},
+                {"id": "frame", "xml": FRAME, "w": 200, "h": 100, "title": "Frame"},
                 {"id": "ports", "xml": PORTS, "w": 300, "h": 40, "title": "Ports"},
                 {"id": "line", "xml": LINE, "w": 50, "h": 50, "title": "Line"},
                 {"id": "object", "xml": OBJECT, "w": 120, "h": 60, "title": "Object"},
@@ -54,7 +63,9 @@ fn page(cells: &str) -> String {
 fn expand(cells: &str) -> Result<String, Diagnostics> {
     let project = project();
     let libraries = Libraries::new(vec![&project]);
-    diagram::expand(page(cells).as_bytes(), None, &libraries).map(|e| e.xml)
+    diagram::expand(page(cells).as_bytes(), None, &libraries)
+        .map(|e| e.xml)
+        .map_err(|failed| failed.errors)
 }
 
 #[track_caller]
@@ -176,6 +187,18 @@ fn a_set_gets_numbered_ids_with_parents_and_edges_remapped() {
             "{placeholder}"
         );
     }
+    let problems = expand(
+        r#"<mxCell id="s" value="x" style="fillColor=red;" parent="1" dpng-ref="lib/group"/>"#,
+    )
+    .unwrap_err();
+    let messages: Vec<_> = problems.0.iter().map(|d| d.message.as_str()).collect();
+    assert_eq!(
+        messages,
+        [
+            "a set has several top-level cells and takes no label",
+            "a set has several top-level cells and takes no style"
+        ]
+    );
 }
 
 #[test]
@@ -219,6 +242,286 @@ fn a_label_changes_only_the_top_level_cell() {
     assert_eq!(cell(&doc, "new-2").attribute("label"), Some("Child B"));
     // A child without a label does not get one.
     assert_eq!(cell(&doc, "new-3").attribute("value"), None);
+}
+
+#[test]
+fn a_label_beside_a_group_heading_on_a_child_is_a_warning() {
+    let project = project();
+    let libraries = Libraries::new(vec![&project]);
+    let warnings = |cells: &str| {
+        diagram::expand(page(cells).as_bytes(), None, &libraries)
+            .unwrap()
+            .warnings
+    };
+    // The label goes on the top cell and the heading on the child stays.
+    let found = warnings(r#"<mxCell id="v" value="My VPC" parent="1" dpng-ref="lib/frame"/>"#);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].code, Code::RefGroupLabel);
+    assert_eq!(found[0].location.cell.as_deref(), Some("v"));
+    assert_eq!(found[0].location.page_name.as_deref(), Some("P"));
+    assert_eq!(found[0].reference.as_deref(), Some("lib/frame"));
+    // The children that show text are named by their new IDs, with the text
+    // an HTML label shows.
+    assert!(
+        found[0].message.contains(r#"(v-1 "VPC & Co", v-3 "Zone")"#),
+        "{}",
+        found[0].message
+    );
+    // A wrapper's label is the label too.
+    assert_eq!(
+        warnings(
+            r#"<object id="v" label="My VPC" dpng-ref="lib/frame"><mxCell parent="1"/></object>"#
+        )
+        .len(),
+        1
+    );
+    // A label that is not HTML shows as written, markup and all.
+    assert_eq!(
+        warnings(
+            r#"<mxCell id="v" value="&lt;T&gt;" style="html=0;" parent="1" dpng-ref="lib/frame"/>"#
+        )
+        .len(),
+        1
+    );
+    // No label, a label that shows no text, a hidden label, a collapsed group
+    // that hides its children, or a group whose top cell has a label.
+    for cells in [
+        r#"<mxCell id="v" parent="1" dpng-ref="lib/frame"/>"#,
+        r#"<mxCell id="v" value="&lt;br&gt;" parent="1" dpng-ref="lib/frame"/>"#,
+        r#"<mxCell id="v" value="&amp;#160;" parent="1" dpng-ref="lib/frame"/>"#,
+        r#"<mxCell id="v" value="&amp;emsp;" parent="1" dpng-ref="lib/frame"/>"#,
+        r#"<mxCell id="v" value="&lt;span title=&quot;a&gt;b&quot;&gt;&lt;/span&gt;" parent="1" dpng-ref="lib/frame"/>"#,
+        r#"<mxCell id="v" value="My VPC" collapsed="1" parent="1" dpng-ref="lib/frame"/>"#,
+        r#"<mxCell id="v" value="My VPC" style="noLabel=1;" parent="1" dpng-ref="lib/frame"/>"#,
+        r#"<mxCell id="v" value="My VPC" visible="0" parent="1" dpng-ref="lib/frame"/>"#,
+        r#"<mxCell id="v" value="New Group" parent="1" dpng-ref="lib/card"/>"#,
+    ] {
+        assert!(warnings(cells).is_empty(), "{cells}");
+    }
+    // A placeholder the page does not draw: in a collapsed or invisible
+    // container, at any depth, or on an invisible layer.
+    let in_box = |boxes: &str| {
+        warnings(&format!(
+            r#"{boxes}<mxCell id="v" value="My VPC" parent="box" dpng-ref="lib/frame"/>"#
+        ))
+        .len()
+    };
+    assert_eq!(in_box(r#"<mxCell id="box" vertex="1" parent="1"/>"#), 1);
+    for boxes in [
+        r#"<mxCell id="box" vertex="1" collapsed="1" parent="1"/>"#,
+        r#"<mxCell id="box" vertex="1" visible="0" parent="1"/>"#,
+        r#"<mxCell id="out" vertex="1" collapsed="1" parent="1"/><mxCell id="box" vertex="1" parent="out"/>"#,
+        r#"<mxCell id="box" visible="0" parent="0"/>"#,
+    ] {
+        assert_eq!(in_box(boxes), 0, "{boxes}");
+    }
+    // validate reports it as well.
+    let validation = diagram::validate(
+        page(r#"<mxCell id="v" value="My VPC" parent="1" dpng-ref="lib/frame"/>"#).as_bytes(),
+        &libraries,
+    )
+    .unwrap();
+    assert_eq!(validation.warnings[0].code, Code::RefGroupLabel);
+    // Errors elsewhere, found while expanding or checking, keep the warning.
+    for (other, code) in [
+        (
+            r#"<mxCell id="s" value="x" parent="1" dpng-ref="lib/group"/>"#,
+            Code::RefOverride,
+        ),
+        (
+            r#"<mxCell id="d" vertex="1" parent="nope"/>"#,
+            Code::IdDangling,
+        ),
+    ] {
+        let cells =
+            format!(r#"<mxCell id="v" value="My VPC" parent="1" dpng-ref="lib/frame"/>{other}"#);
+        let failed = diagram::validate(page(&cells).as_bytes(), &libraries).unwrap_err();
+        assert_eq!(failed.errors.0[0].code, code, "{other}");
+        assert_eq!(failed.warnings.len(), 1, "{other}");
+        assert_eq!(failed.warnings[0].code, Code::RefGroupLabel, "{other}");
+    }
+    // As many warnings as errors are reported at most.
+    let many: String = (0..=Diagnostics::LIMIT)
+        .map(|i| format!(r#"<mxCell id="v{i}" value="My VPC" parent="1" dpng-ref="lib/frame"/>"#))
+        .collect();
+    assert_eq!(warnings(&many).len(), Diagnostics::LIMIT);
+    // METADATA_ONLY keeps its place within the limit.
+    let written = diagram::write(
+        WriteRequest {
+            input: page(&many).as_bytes(),
+            page: 1,
+            fonts: None,
+            pixels: Pixels::Keep(None),
+        },
+        &libraries,
+    )
+    .unwrap();
+    let all = written.warnings();
+    assert_eq!(all.len(), Diagnostics::LIMIT);
+    assert_eq!(all.last().unwrap().code, Code::MetadataOnly);
+    // Saving can still fail: the expansion's warnings are kept whole for it.
+    assert_eq!(written.expansion_warnings.len(), Diagnostics::LIMIT);
+}
+
+#[test]
+fn commands_print_expansion_warnings_with_or_without_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    cli().arg("init").arg(dir.path()).assert().success();
+    let source = dir.path().join("lib.xml");
+    std::fs::write(
+        &source,
+        library_file(
+            serde_json::json!([{"id": "frame", "xml": FRAME, "w": 200, "h": 100, "title": "Frame"}]),
+        ),
+    )
+    .unwrap();
+    cli()
+        .current_dir(dir.path())
+        .args(["library", "add"])
+        .arg(&source)
+        .assert()
+        .success();
+    let xml = page(r#"<mxCell id="v" value="My VPC" parent="1" dpng-ref="lib/frame"/>"#);
+    let run = |args: &[&str]| {
+        let output = cli()
+            .current_dir(dir.path())
+            .args(args)
+            .write_stdin(xml.clone())
+            .assert()
+            .success()
+            .get_output()
+            .clone();
+        (
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+    // As text on standard error.
+    for command in ["validate", "expand"] {
+        let (_, stderr) = run(&[command]);
+        assert!(
+            stderr.starts_with(r#"warning[REF_GROUP_LABEL] page 1 "P", cell "v": "#),
+            "{command}: {stderr}"
+        );
+    }
+    // In the JSON results.
+    let json = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap();
+    let out = dir.path().join("out.xml");
+    let png = dir.path().join("out.drawio.png");
+    for args in [
+        vec!["validate", "--json"],
+        vec!["expand", "--json", "-o", out.to_str().unwrap()],
+        vec![
+            "write",
+            "--json",
+            "--metadata-only",
+            "-o",
+            png.to_str().unwrap(),
+        ],
+    ] {
+        let (stdout, _) = run(&args);
+        let result = json(&stdout);
+        assert_eq!(result["warnings"][0]["code"], "REF_GROUP_LABEL", "{args:?}");
+        assert_eq!(result["warnings"][0]["ref"], "lib/frame", "{args:?}");
+    }
+    // With an error, beside the errors.
+    let broken = page(
+        r#"<mxCell id="v" value="My VPC" parent="1" dpng-ref="lib/frame"/><mxCell id="d" vertex="1" parent="nope"/>"#,
+    );
+    let failed = |args: &[&str]| {
+        let output = cli()
+            .current_dir(dir.path())
+            .args(args)
+            .write_stdin(broken.clone())
+            .assert()
+            .code(1)
+            .get_output()
+            .clone();
+        String::from_utf8(output.stderr).unwrap()
+    };
+    let stderr = failed(&["validate"]);
+    assert!(
+        stderr.starts_with("error[ID_DANGLING]") && stderr.contains("\nwarning[REF_GROUP_LABEL]"),
+        "{stderr}"
+    );
+    for args in [
+        vec!["validate", "--json"],
+        vec![
+            "write",
+            "--json",
+            "--metadata-only",
+            "-o",
+            png.to_str().unwrap(),
+        ],
+    ] {
+        let result = json(&failed(&args));
+        assert_eq!(result["errors"][0]["code"], "ID_DANGLING", "{args:?}");
+        assert_eq!(result["warnings"][0]["code"], "REF_GROUP_LABEL", "{args:?}");
+    }
+    // With an error saving the output, beside it: nothing was written, so
+    // without METADATA_ONLY.
+    let missing = dir.path().join("missing");
+    let (xml_out, png_out) = (missing.join("out.xml"), missing.join("out.drawio.png"));
+    for args in [
+        vec!["expand", "--json", "-o", xml_out.to_str().unwrap()],
+        vec![
+            "write",
+            "--json",
+            "--metadata-only",
+            "-o",
+            png_out.to_str().unwrap(),
+        ],
+    ] {
+        let output = cli()
+            .current_dir(dir.path())
+            .args(&args)
+            .write_stdin(xml.clone())
+            .assert()
+            .code(1)
+            .get_output()
+            .clone();
+        let result = json(&String::from_utf8(output.stderr).unwrap());
+        assert_eq!(result["errors"][0]["code"], "OUTPUT_WRITE", "{args:?}");
+        let codes: Vec<_> = result["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|w| w["code"].as_str().unwrap())
+            .collect();
+        assert_eq!(codes, ["REF_GROUP_LABEL"], "{args:?}");
+    }
+    // With an error writing the JSON result, beside it.
+    #[cfg(target_os = "linux")]
+    for args in [
+        vec!["validate", "--json"],
+        vec!["expand", "--json", "-o", out.to_str().unwrap()],
+    ] {
+        use std::io::Write;
+        let mut child = support::std_cli()
+            .current_dir(dir.path())
+            .args(&args)
+            .stdin(std::process::Stdio::piped())
+            .stdout(
+                std::fs::File::options()
+                    .write(true)
+                    .open("/dev/full")
+                    .unwrap(),
+            )
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(xml.as_bytes())
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{args:?}");
+        let result = json(&String::from_utf8(output.stderr).unwrap());
+        assert_eq!(result["errors"][0]["code"], "OUTPUT_WRITE", "{args:?}");
+        assert_eq!(result["warnings"][0]["code"], "REF_GROUP_LABEL", "{args:?}");
+    }
 }
 
 #[test]

@@ -402,15 +402,7 @@ impl Entry {
             };
             ids.insert(cells.id(*cell), id);
         }
-        let label_of = |cell: Node<'_, '_>| {
-            if cell.has_tag_name("mxCell") {
-                cell.attribute("value")
-            } else {
-                cell.attribute("label")
-            }
-            .unwrap_or("")
-            .to_owned()
-        };
+        let label_of = |cell: Node<'_, '_>| label(cell).to_owned();
         let infos = cells
             .content
             .iter()
@@ -500,6 +492,161 @@ pub(crate) fn inner<'a, 'i>(node: Node<'a, 'i>) -> Node<'a, 'i> {
             .find(|n| n.has_tag_name("mxCell"))
             .unwrap_or(node)
     }
+}
+
+/// A cell's label: the mxCell's `value`, or the wrapper's `label`.
+pub(crate) fn label<'a>(cell: Node<'a, '_>) -> &'a str {
+    if cell.has_tag_name("mxCell") {
+        cell.attribute("value")
+    } else {
+        cell.attribute("label")
+    }
+    .unwrap_or("")
+}
+
+/// The text a label shows, with its spacing collapsed; empty when it shows
+/// nothing but spaces and invisible characters (zero-width spaces, soft
+/// hyphens and the like), which otherwise stay, as they join emoji. An HTML
+/// label (`html=1`) loses its tags and has its character references decoded;
+/// any other label is shown as written.
+pub(crate) fn label_text(label: &str, html: bool) -> String {
+    /// Characters that take no room: soft hyphen, zero-width and direction
+    /// marks, word joiner, invisible operators and the byte order mark.
+    fn invisible(c: char) -> bool {
+        matches!(c, '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2064}' | '\u{feff}')
+    }
+    let text = if html {
+        decode_references(&strip_tags(label))
+    } else {
+        label.to_owned()
+    };
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if text.chars().all(|c| c == ' ' || invisible(c)) {
+        String::new()
+    } else {
+        text
+    }
+}
+
+/// HTML without its tags and comments; each leaves a space. A `>` inside a
+/// quoted attribute value does not end a tag, and an unclosed tag or comment
+/// runs to the end.
+fn strip_tags(html: &str) -> String {
+    let mut text = String::new();
+    let mut rest = html;
+    while let Some(start) = rest.find('<') {
+        let after = &rest[start + 1..];
+        // As in HTML, `a < b` is text: a tag starts with a name, `/` or `!`.
+        if !after
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || matches!(c, '/' | '!'))
+        {
+            text.push_str(&rest[..=start]);
+            rest = after;
+            continue;
+        }
+        text.push_str(&rest[..start]);
+        text.push(' ');
+        let end = match after.strip_prefix("!--") {
+            Some(comment) => comment.find("-->").map(|i| 3 + i + 3),
+            None => tag_end(after).map(|i| i + 1),
+        };
+        rest = end.map_or("", |end| &after[end..]);
+    }
+    text.push_str(rest);
+    text
+}
+
+/// Where the `>` that ends a tag is, outside quoted attribute values.
+fn tag_end(tag: &str) -> Option<usize> {
+    let mut quote = None;
+    for (index, c) in tag.char_indices() {
+        match (quote, c) {
+            (None, '>') => return Some(index),
+            (None, '"' | '\'') => quote = Some(c),
+            (Some(q), _) if q == c => quote = None,
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Decodes numeric character references, the named ones draw.io writes
+/// (`&lt;`, `&gt;`, `&amp;`, `&quot;`, `&apos;`) and every HTML named
+/// reference to spaces and invisible characters (`&nbsp;`, `&emsp;`,
+/// `&ZeroWidthSpace;`, `&InvisibleTimes;`…); other named references stay as
+/// written, which still shows text.
+fn decode_references(text: &str) -> String {
+    /// The longest name between `&` and `;` decoded (`NegativeVeryThinSpace`).
+    const LONGEST: usize = 21;
+    let decode = |name: &str| -> Option<String> {
+        let text = match name {
+            "lt" => "<",
+            "gt" => ">",
+            "amp" => "&",
+            "quot" => "\"",
+            "apos" => "'",
+            "Tab" => "\t",
+            "NewLine" => "\n",
+            "nbsp" | "NonBreakingSpace" => "\u{a0}",
+            "shy" => "\u{ad}",
+            "ensp" => "\u{2002}",
+            "emsp" => "\u{2003}",
+            "emsp13" => "\u{2004}",
+            "emsp14" => "\u{2005}",
+            "numsp" => "\u{2007}",
+            "puncsp" => "\u{2008}",
+            "thinsp" | "ThinSpace" => "\u{2009}",
+            "hairsp" | "VeryThinSpace" => "\u{200a}",
+            "ZeroWidthSpace"
+            | "NegativeVeryThinSpace"
+            | "NegativeThinSpace"
+            | "NegativeMediumSpace"
+            | "NegativeThickSpace" => "\u{200b}",
+            "zwnj" => "\u{200c}",
+            "zwj" => "\u{200d}",
+            "lrm" => "\u{200e}",
+            "rlm" => "\u{200f}",
+            "MediumSpace" => "\u{205f}",
+            "ThickSpace" => "\u{205f}\u{200a}",
+            "NoBreak" => "\u{2060}",
+            "ApplyFunction" | "af" => "\u{2061}",
+            "InvisibleTimes" | "it" => "\u{2062}",
+            "InvisibleComma" | "ic" => "\u{2063}",
+            _ => {
+                let number = name.strip_prefix('#')?;
+                let code = match number.strip_prefix(['x', 'X']) {
+                    Some(hex) => u32::from_str_radix(hex, 16).ok()?,
+                    None => number.parse().ok()?,
+                };
+                return char::from_u32(code).map(String::from);
+            }
+        };
+        Some(text.to_owned())
+    };
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find('&') {
+        out.push_str(&rest[..start]);
+        rest = &rest[start + 1..];
+        // Only a reference's own length is searched for its `;`, so a long
+        // label with many `&` is read once.
+        let found = rest
+            .bytes()
+            .take(LONGEST + 1)
+            .position(|b| b == b';')
+            .and_then(|end| Some((decode(&rest[..end])?, end)));
+        match found {
+            Some((decoded, end)) => {
+                out.push_str(&decoded);
+                rest = &rest[end + 1..];
+            }
+            None => out.push('&'),
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 pub(crate) fn geometry<'a, 'i>(cell: Node<'a, 'i>) -> Option<Node<'a, 'i>> {
@@ -659,5 +806,47 @@ mod tests {
             Some("data:image/png,AA")
         );
         assert_eq!(lib.entries[1].image().unwrap(), None);
+    }
+
+    #[test]
+    fn html_labels_show_their_text_without_markup() {
+        let html = |label| label_text(label, true);
+        assert_eq!(html("<b>VPC</b>&nbsp;"), "VPC");
+        assert_eq!(html("Cloud<br>Storage"), "Cloud Storage");
+        assert_eq!(html("<div><br/></div>&#160;\u{a0} \n"), "");
+        assert_eq!(html("<!-- note -->x"), "x");
+        assert_eq!(html("a < b > c"), "a < b > c");
+        assert_eq!(html("&lt;&lt;requirement&gt;&gt;"), "<<requirement>>");
+        assert_eq!(html("&lt;b&gt; &amp;amp; &#x41;&#66;"), "<b> &amp; AB");
+        assert_eq!(html("R&D &copy; &#xZZ; &;"), "R&D &copy; &#xZZ; &;");
+        assert_eq!(html(""), "");
+        // Named spaces and invisible characters show nothing.
+        assert_eq!(
+            html("&emsp;&ensp;&thinsp;&ZeroWidthSpace;&zwj;&shy;&#8203;&ThickSpace;&af;&it;&ic;"),
+            ""
+        );
+        // Joiners stay in text: an emoji sequence is one picture.
+        assert_eq!(
+            html("&#x1F469;&zwj;&#x1F4BB;"),
+            "\u{1F469}\u{200d}\u{1F4BB}"
+        );
+        // A quoted `>` does not end a tag; comments and unclosed tags vanish.
+        assert_eq!(html(r#"<span title="a>b"></span>"#), "");
+        assert_eq!(html("<span title='a>b'>x</span>"), "x");
+        assert_eq!(html("<!-- a > b -->x"), "x");
+        assert_eq!(html("x<b"), "x");
+        assert_eq!(html("x<!-- a"), "x");
+        // A long label full of `&` is read in one pass.
+        let long = "&".repeat(100_000);
+        assert_eq!(html(&long), long);
+    }
+
+    #[test]
+    fn other_labels_show_as_written() {
+        assert_eq!(label_text("<T>", false), "<T>");
+        assert_eq!(label_text("&lt;b&gt;", false), "&lt;b&gt;");
+        assert_eq!(label_text(" a\n b ", false), "a b");
+        assert_eq!(label_text(" \u{a0}", false), "");
+        assert_eq!(label_text("\u{200b}\u{feff}", false), "");
     }
 }

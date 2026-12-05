@@ -1,6 +1,6 @@
 //! Helpers shared by the integration tests.
 #![allow(dead_code)]
-use assert_cmd::{Command, cargo::cargo_bin_cmd};
+use assert_cmd::Command;
 use d_png_cli::{
     app::ports::{LibraryInfo, LibraryRepository},
     domain::{
@@ -13,7 +13,12 @@ use std::{collections::BTreeMap, io::Write};
 
 /// The command with no renderer, project or library settings from the environment.
 pub fn cli() -> Command {
-    let mut command = cargo_bin_cmd!("d-png-cli");
+    Command::from_std(std_cli())
+}
+
+/// [`cli`] as a standard command, for output to a file such as `/dev/full`.
+pub fn std_cli() -> std::process::Command {
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_d-png-cli"));
     for name in [
         "D_PNG_DRAWIO_PATH",
         "D_PNG_DRAWIO_ARGS",

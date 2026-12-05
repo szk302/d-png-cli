@@ -879,6 +879,7 @@ d-png-cli validate diagram.drawio.png                        # 保存された�
 | `SCOPE_UNKNOWN` | 参照のスコープに取得元が設定されていない。スコープの綴りを `library list` で確かめ、正しければ利用者に `[scopes]` の設定を依頼する。参照からスコープを外して別のライブラリで代用しない |
 | `REF_KIND` | `image=lib:` を種類 `image` 以外に使っていないか、`vertex`・`edge` の指定が合っているか確認する。迷ったら `vertex`・`edge` を省略する |
 | `REF_OVERRIDE` | `library show` の種類を見て、許されない幅・高さ・ラベルの指定を外す。子のセルを変えたい場合は `expand` 後の XML を編集する |
+| `REF_GROUP_LABEL`（警告） | `group` の最上位のセルにラベルがなく、見出しが子のセルにある。見出しを変えるつもりなら `value` を外し、`expand` 後の XML で警告に出た子のセル（`<ID>-1` など）のラベルを書き換える。`<mxCell>` なら `value`、`<object>`・`<UserObject>` ならその `label` を書き換える（`value` を足しても描画は変わらない）。枠にも別のラベルを付けるつもりならそのままでよい |
 | `REF_ID_CONFLICT` | プレースホルダーの ID を変える。`set` の ID を接続先にしていれば、`library show` の `cells` から実際のセルの ID（`<ID>-n`）に直す |
 | `ID_DANGLING`・`ID_DUPLICATE` | `parent`・`source`・`target` の参照先と ID の重複を直す。報告は全件まとめて出るので一度に直す |
 | `IMAGE_CHANGED` | ライブラリの画像が抽出後に変わった。元の画像を保つなら `expand` で元の PNG から実画像を取り出して戻す。最新の画像でよいなら `@…` を消す |

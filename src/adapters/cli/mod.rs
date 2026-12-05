@@ -30,7 +30,7 @@ use crate::{
         vscode::{self, EntryIds},
     },
     domain::{
-        diagnostic::{Code, Diagnostic, Diagnostics},
+        diagnostic::{Code, Diagnostic, Diagnostics, Failed},
         fonts::{self, FontPolicy},
         library::EntryKind,
         library_file::Source,
@@ -353,6 +353,16 @@ struct Failure {
     warnings: Vec<Diagnostic>,
 }
 
+impl Failure {
+    /// The failure with the warnings found before it, which are reported
+    /// with its errors (spec 2.3).
+    fn after(mut self, warnings: &[Diagnostic]) -> Self {
+        self.warnings.splice(0..0, warnings.iter().cloned());
+        self.warnings.truncate(Diagnostics::LIMIT);
+        self
+    }
+}
+
 impl From<Diagnostic> for Failure {
     fn from(d: Diagnostic) -> Self {
         Failure {
@@ -367,6 +377,15 @@ impl From<Diagnostics> for Failure {
         Failure {
             problems,
             warnings: Vec::new(),
+        }
+    }
+}
+
+impl From<Failed> for Failure {
+    fn from(failed: Failed) -> Self {
+        Failure {
+            problems: failed.errors,
+            warnings: failed.warnings,
         }
     }
 }
@@ -737,14 +756,18 @@ fn run(cli: Cli) -> Outcome {
             let expanded = context.with_libraries(false, |libraries| {
                 diagram::expand(&bytes, fonts.as_ref(), libraries)
             })?;
-            write_text_output(output.as_deref(), &expanded.xml)?;
+            write_text_output(output.as_deref(), &expanded.xml)
+                .map_err(|failure| failure.after(&expanded.warnings))?;
             if json {
                 print_json(&json!({
                     "output": display(output.as_deref()),
                     "pages": expanded.pages,
                     "expanded": output::expanded_json(&expanded.expanded),
-                    "warnings": [],
-                }))?;
+                    "warnings": output::warnings_json(&expanded.warnings),
+                }))
+                .map_err(|failure| failure.after(&expanded.warnings))?;
+            } else {
+                eprint!("{}", output::diagnostics(&[], &expanded.warnings, false));
             }
             Ok(())
         }
@@ -759,8 +782,11 @@ fn run(cli: Cli) -> Outcome {
                     "pages": validation.pages,
                     "cells": validation.cells,
                     "refs": validation.refs,
-                    "warnings": [],
-                }))?;
+                    "warnings": output::warnings_json(&validation.warnings),
+                }))
+                .map_err(|failure| failure.after(&validation.warnings))?;
+            } else {
+                eprint!("{}", output::diagnostics(&[], &validation.warnings, false));
             }
             Ok(())
         }
@@ -815,19 +841,22 @@ fn run(cli: Cli) -> Outcome {
                     libraries,
                 )
             })?;
-            if to_stdout {
-                write_stdout(&written.png)?;
+            let saved = if to_stdout {
+                write_stdout(&written.png)
             } else {
-                write_file(&output, &written.png)?;
-            }
+                write_file(&output, &written.png)
+            };
+            // Nothing was written, so METADATA_ONLY does not apply.
+            saved.map_err(|failure| failure.after(&written.expansion_warnings))?;
             if json {
                 print_json(&output::written_json(
                     &written,
                     &output.display().to_string(),
                     (!metadata_only).then_some(kind.as_str()),
-                ))?;
+                ))
+                .map_err(|failure| failure.after(&written.warnings()))?;
             } else {
-                eprint!("{}", output::diagnostics(&[], &written.warnings, false));
+                eprint!("{}", output::diagnostics(&[], &written.warnings(), false));
             }
             Ok(())
         }
